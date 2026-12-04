@@ -8,15 +8,15 @@
 
 ## 一、 5 人均衡并行分工与目录所有权（File Ownership）
 
-原则：**每人拥有清晰的代码目录与分支，严禁未经协调直接修改他人专属目录下的业务代码。**
+原则：**拆散大模块、均摊工作量（每人约占总工作量 20%），确保第 1 天起 5 人同时开工且不互相阻塞。**
 
 | 成员 | 角色定位 | 独占/主责目录与视图 | 现阶段任务（本地 + CI） | 最后两周任务（高配上线） |
 | --- | --- | --- | --- | --- |
-| **成员 1** | 核心后端（`core-service`） | `services/core-service/` | 对照 69 AC 补齐认领、投稿、引文、权限边界（401/403/404）；接入异步 SMTP 回执（`SMTP_ENABLED=false` 开关）；补齐单测（$\ge 80\%$）与 `*IT` | 联调线上核心链路；视余力接入轻量 RapidOCR 预填 |
-| **成员 2** | 采集与查询后端（`ingestion` + `query`） | `services/ingestion-service/`<br>`services/query-service/`<br>`ops/perf/` | 完善增量采集与限流退避（`Retry-After`）；打磨 Neo4j 5.26 图投影与 Outbox/Inbox 水位一致；准备 Zstd Parquet 批量种子与 k6 压测脚本 | 在高配机执行百万级灌库与 PG vs Neo4j P95 压测报告 |
-| **成员 3** | 前端 A（骨架 + 公共检索端） | `frontend/src/styles.css`<br>`frontend/src/App.vue`<br>`frontend/src/router/`<br>公共页 8 个：`HomeView`、`SearchView`、`AchievementDetailView`、`ScholarDetailView`、`NetworkView`、`HotspotView`、`TopicInsightView`、`OrganizationView` | 按 `DESIGN.md` 第 6 节契约落地 `--cn-*` tokens 与左侧窄导航骨架；完成 8 个核心公共检索、详情与图谱页改版；跑通 `npm run build && npm test` | 配合线上真实数据微调检索与合作网络展示 |
-| **成员 4** | 前端 B（门户 + 后台 + UI 测试） | 门户与管理页 18 个：`Portal*`、`Favorites*`、`Notifications*`、`AccountSettings*`、`Login/Register`、`Governance*`、`Review*`、`RelationReview*`、`SubmissionQueue*`、`Ingestion*`、`CitationOps*`、`Audit*`、`Ops*`、`Announcement*`、`Todos*`；`tests/ui/` | 直接使用 `DESIGN.md` 第 6 节约定的 `--cn-*` 变量与 `.cn-table`/`.cn-badge` 规范并行改造门户与后台页（后台表格页结构统一、可高度复用）；补齐空态/错误态与 `tests/ui` 回归用例 | 在上线环境执行全站浏览器端到端回归走查 |
-| **成员 5** | 总控 PM/QA + DevOps | `docs/course/`<br>`.github/workflows/`<br>`ops/deploy/`、`ops/compose/`、`compose.yaml` | 取回 2026-11-11 定稿 ZIP 核对 69 AC 并拆解 Issue；把控 PR 评审与 CI 7-Job；编写 Prometheus + Grafana 监控编排并在本地 Docker 验证；协助团队本地 JDK 21/Docker 环境排障 | 主导高配服务器初始化（`install-server.sh` + `install-web-sync.sh`）、配置 Secrets 跑通 `cd-deploy` 与备份演练 |
+| **成员 1** | 后端 A：身份、门户与通知（`core` 前半） | `services/core-service/.../identity/`<br>`.../portal/`、`.../notification/`（约 12 个 Controller） | 补齐账号/注销、学者档案、认领审核、投稿与站内通知的 69 AC 边界及 `*IT`；接入异步 SMTP 邮件回执（`SMTP_ENABLED=false` 开关） | 联调线上认领/投稿/邮件链路；视余力接入轻量 RapidOCR 预填 |
+| **成员 2** | 后端 B：目录、治理与采集（`core` 后半 + `ingestion`） | `services/core-service/.../catalog/`<br>`.../governance/`、`.../integrity/`、`.../taxonomy/`（约 14 个 Controller）<br>`services/ingestion-service/` | 补齐成果目录、引文导出、纠错治理、诚信审计的 69 AC 边界及 `*IT`；完善增量采集适配器与限流退避（`Retry-After`） | 在高配机执行真实增量采集与治理积压清理 |
+| **成员 3** | 后端 C：检索、图网络、压测与监控（`query` + `perf`） | `services/query-service/`（7 个 Controller）<br>`ops/perf/`、`tests/perf/` | 打磨 Neo4j 5.26 图投影（`ADR-005`）与 Outbox/Inbox 水位一致；准备 Zstd Parquet 批量种子、k6 压测脚本与 Prometheus 指标暴露 | 在高配机跑百万级灌库、PG vs Neo4j P95 压测并输出报告 |
+| **成员 4** | 前端 A：全站骨架 + 前台检索与门户（13 页） | `frontend/src/styles.css`、`App.vue`、`router/`<br>公共 8 页（`Home`、`Search`、`AchievementDetail`、`ScholarDetail`、`Network`、`Hotspot`、`TopicInsight`、`Organization`）+ 登录/门户 5 页（`Login`、`Register`、`Portal`、`Favorites`、`Notifications`） | 按 `DESIGN.md` 第 6 节落地 `--cn-*` tokens 与左侧窄导航骨架；完成 13 个高交互前台与门户核心页改版；跑通 `npm run build && npm test` | 配合线上真实数据微调检索与合作网络展示 |
+| **成员 5** | 前端 B + 总控/上线（后台 14 页 + UI 测试 + PM/CD） | 门户设置与管理后台 14 页（`AccountSettings`、`PortalSubmissions`、`PortalContributions`、`Governance`、`Review`、`RelationReview`、`SubmissionQueue`、`Ingestion`、`CitationOps`、`Audit`、`Ops`、`Announcement`、`Todos`、`NotFound`）、`tests/ui/`、`.github/workflows/`、`ops/deploy/` | 复用 `.cn-table`/`.cn-badge` 模板并行改造 14 个列表/审核后台页并补齐 `tests/ui`；同时统筹 69 AC 缺口建 Issue、把关 PR 与 CI 7-Job、准备 Grafana 监控编排 | 主导高配服务器初始化（`install-server.sh` + `install-web-sync.sh`）、配置 Secrets 跑通 `cd-deploy` 与备份演练 |
 
 ---
 
