@@ -82,3 +82,46 @@
 2. **成果详情与引文（`AchievementDetailView` / `CitationOpsView`）**：衬线体展示论文标题，紧跟作者认领状态与数据性质徽章（`REAL/SIMULATED/MIXED`），引文导出区用等宽字体并提供一键复制与明确告警条。
 3. **学者主页与合作网络（`ScholarDetailView` / `NetworkView`）**：顶部学者档案卡保持留白，网络图谱画布使用浅白底 + 深青节点高亮（`#016a71`），路径逐跳证据以细线时间轴/列表呈现。
 4. **管理与治理后台（`GovernanceView` / `ReviewView` / `IngestionView` / `OpsView`）**：统一使用 `1px` 边框表格、`tabular-nums` 指标列与语义色徽章，保持与前台一致的浅色专业感。
+
+---
+
+## 6. 并行开发 CSS Token 与基础组件 Class 契约（Day-1 防冲突约定）
+
+为保证两位前端成员从第一天起**完全并行**、互不阻塞，统一约定以下 CSS 变量名与基础类名；在 `styles.css` 落地前即可直接在各 View 中使用这些变量名：
+
+```css
+:root {
+  /* 画布与线条 */
+  --cn-canvas: #fbfbfb;
+  --cn-surface: #ffffff;
+  --cn-surface-subtle: #f3f3f3;
+  --cn-surface-tonal: #ebebeb;
+  --cn-hairline: #d7dbdd;
+  --cn-hairline-soft: #eaeced;
+
+  /* 文字 */
+  --cn-ink: #0b2833;
+  --cn-ink-muted: #475d65;
+  --cn-ink-subtle: #839297;
+
+  /* 交互与强调 */
+  --cn-primary: #252525;
+  --cn-on-primary: #fbfbfb;
+  --cn-accent: #016a71;
+  --cn-accent-bright: #32b8c6;
+  --cn-accent-tint: #dbeaea;
+
+  /* 语义状态 */
+  --cn-positive: #016b1d;
+  --cn-negative: #a23544;
+  --cn-warn: #8a5a08;
+  --cn-simulated: #6b3a8f;
+}
+```
+
+- **通用基础类名约定**：
+  - 容器与卡片：`.cn-panel`（白底 + `1px solid var(--cn-hairline)` + `12px` 圆角）
+  - 按钮：`.cn-btn-primary`（`--cn-primary` 底）、`.cn-btn-tonal`（`--cn-surface-tonal` 底）、`.cn-btn-outline`
+  - 表格：`.cn-table`（`1px` 底边框、表头 `--cn-surface-subtle`、数字列 `font-variant-numeric: tabular-nums`）
+  - 状态徽章：`.cn-badge` 配合 `.cn-badge--ok` / `.cn-badge--warn` / `.cn-badge--danger` / `.cn-badge--simulated`
+
