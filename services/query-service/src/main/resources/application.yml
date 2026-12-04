@@ -100,6 +100,69 @@ cn:
     service-token: ${CN_QUERY_SERVICE_TOKEN:cn_query_service_dev}
     connect-timeout: 2s
     request-timeout: 3s
+  query:
+    graph:
+      # 图投影默认关闭：不连图库、不执行 DDL、不改变现有 PG 合作网络的任何行为。
+      # 打开前先确认 Neo4j 已就绪并执行过 schema（启动时也会幂等执行一遍）。
+      enabled: ${CN_QUERY_GRAPH_ENABLED:false}
+      # 连接串只从环境变量取：服务器上用 bolt+ssc 或经内网直连，开发机默认本机 7687。
+      uri: ${CN_NEO4J_URI:bolt://127.0.0.1:7687}
+      username: ${CN_NEO4J_USER:neo4j}
+      # 不提供可用的开发默认口令：空口令在开发机上「能用」，到服务器上就是未授权访问入口。
+      # 启用图投影却留空会直接启动失败（Neo4jGraphProperties#validate）。
+      password: ${CN_NEO4J_PASSWORD:}
+      database: ${CN_NEO4J_DATABASE:neo4j}
+      connect-timeout: 3s
+      # 单条 Cypher 的最长执行时间；路径计算预算由应用层在层间检查，见 budget-millis。
+      query-timeout: 10s
+      # 单篇成果的作者数阈值：超过则不物化作者对边，改由二部图推导（防 n(n-1)/2 组合爆炸）。
+      # 硬上限 200，与 projection.max-authors-per-achievement-for-edges 的隔离口径一致。
+      max-authors-per-work-for-materialized-edge: 20
+      # 单条边随响应返回的证据条数上限；强度仍是真实计数，截断会显式标记。
+      max-evidence-work-ids-per-edge: 50
+      # 以下三项与 projection.graph-* 保持一致：同一个查询不应因为换了存储而有不同的规模上限。
+      max-nodes: 20000
+      max-edges: 100000
+      budget-millis: 1000
+      scope: ${CN_NEO4J_SCOPE:query-public}
+      # 启动时 schema 初始化失败是否让进程启动失败。默认 false：图库是派生读投影，
+      # 它不可用时应降级回 PostgreSQL 而不是让整个公开查询服务被探针摘除；
+      # 生产首次上线或升级 schema 时可临时置 true 做一次快速失败检查。
+      fail-fast-on-startup: ${CN_NEO4J_FAIL_FAST_ON_STARTUP:false}
+      # 查询路由（ADR-005 §6.1 / §7 / §8.1）。默认 POSTGRES_ONLY：即使启用了图库，公开网络查询
+      # 也继续 100% 走 PostgreSQL，直到显式切换；一键回退就是把它改回 POSTGRES_ONLY（或关掉 enabled）。
+      #   POSTGRES_ONLY            只走 PostgreSQL（默认、回退）
+      #   SHADOW_COMPARE           PG 权威返回 + 同版本图查询逐字段对照（只记差异，不改结果）
+      #   NEO4J_WITH_PG_FALLBACK   优先图库，schema 未就绪/水位落后/图库异常时显式回退 PG
+      #   NEO4J_STRICT             强制图库，任何降级条件都 503（验收/测试用）
+      query:
+        mode: ${CN_QUERY_GRAPH_QUERY_MODE:POSTGRES_ONLY}
+        # 对照默认异步：灰度期的额外图查询不能把用户延迟翻倍；队列满时丢弃并计入 parityDroppedCount。
+        shadow-compare-async: ${CN_QUERY_GRAPH_SHADOW_ASYNC:true}
+        shadow-compare-queue-capacity: ${CN_QUERY_GRAPH_SHADOW_QUEUE_CAPACITY:64}
+
+      # 阶段四：PG → Neo4j 的投影同步（回填/增量/对账）。默认关闭：默认不启动任何后台写入任务。
+      # 全量重建会清空整库，必须由运维在“读路径已降级到 PG”的前提下显式触发（ADR-005 §8.2）。
+      projection:
+        enabled: ${CN_GRAPH_PROJECTION_ENABLED:false}
+        # 单批成果数。2C8G 实例每批要装成果/作者/领域/机构/作者对，批次过大是重建期 OOM 的首要原因。
+        batch-size: ${CN_GRAPH_PROJECTION_BATCH_SIZE:500}
+        # 单条成果写入的最大尝试次数（含首次）及基础退避；可重试/不可重试分类见
+        # GraphProjectionErrorClassifier（域/数据错误不重试）。
+        max-attempts: 3
+        retry-backoff-millis: 200
+        # 单次回填允许的失败成果数上限，超过即整次运行转 FAILED（不把“跑完了但没进图”当成功）。
+        max-failed-works: 100
+        # 后台增量追赶调度。默认关闭：需要显式开启并确认已接线。
+        worker-enabled: ${CN_GRAPH_PROJECTION_WORKER_ENABLED:false}
+        worker-interval-ms: 5000
+        event-batch-size: 200
+        # 对账扫描上限与抽样数；扫描被截断时报告里明确写 scanTruncated=true。
+        reconcile-scan-limit: 5000
+        reconcile-sample-size: 20
+        # 孤立节点扫描（图里有、PG 已无）。共享实例上必须关闭，否则会把别的环境成果退场。
+        reconcile-orphan-scan: true
+
   projection:
     # 必须与 core 的 cn.outbox.consumer-endpoints.query 键一致，否则事件会以别的 consumerId 落库，
     # 表现为「收到了但水位不动」。
