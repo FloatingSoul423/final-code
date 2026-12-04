@@ -48,40 +48,40 @@
 | **Prometheus + Grafana + Alertmanager** | 当前有 Actuator 与部署日志，缺少可视化告警面板 | **采纳（P1）**：补齐采集延迟、Inbox 滞后、错误率监控面板 |
 | **Zstd Parquet 大规模导入** | 当前主要走脚本/API 批量写入 | **按需采纳（P1）**：用于 100 万–500 万压测数据快速灌库 |
 
-### 2.3 华为云 8 核 16 GiB 服务器资源配额建议
+### 2.3 服务器部署策略与资源配额说明
 
-| 组件 | 内存上限建议 | 说明 |
+- **部署节奏调整（2026-12-04 确认）**：现阶段**暂不实际配置华为云服务器**，开发、联调与功能验收优先在本地环境与 GitHub Actions 7-Job CI 中完成；待**最后两周**启用更高配置的服务器时，再集中开展环境初始化、全量压测与 `cd-deploy` 上线。
+- 若最后两周启用高配机（如 32C 64 GiB），可按外部方案放开图引擎与索引缓冲池；若使用中配机（如 8C 16 GiB），则按以下保守配额运行（禁止本机跑 7B 本地大模型）：
+
+| 组件 | 8C 16 GiB 参考配额 | 高配压测机（如 64 GiB）说明 |
 | --- | --- | --- |
-| PostgreSQL 16（三库） | 3.5 GiB | `shared_buffers` 约 `2 GiB`，保证 `core/ingestion/query` 稳定写入与索引 |
-| Neo4j 5.26（可选启用） | 2.5 GiB | heap `1 GiB` + pagecache `1.5 GiB`；压测关闭图库时可释放 |
-| 双 Redis（6379 + 6380） | 1.0 GiB | 会话 `256 MiB` + 缓存 `maxmemory 512 MiB` |
-| 三 Java 服务（Core/Ingestion/Query） | 5.0 GiB | Core `2G` + Query `2G` + Ingestion `1G`（开启 `-XX:MaxRAMPercentage`） |
-| Nginx + Prometheus/Grafana + OS 页缓存 | 4.0 GiB | 留足内核页缓存防止 OOM Killer 误杀 |
+| PostgreSQL 16（三库） | 3.5 GiB | 侧重 Core 事务写入，`shared_buffers` 8 GiB 即可 |
+| Neo4j 5.26（可选启用） | 2.5 GiB | 可放开 heap 与 pagecache 承接百万/千万级图遍历 |
+| 双 Redis（6379 + 6380） | 1.0 GiB | 会话持久化 + 缓存按 LRU 扩容 |
+| 三 Java 服务（Core/Ingestion/Query） | 5.0 GiB | 按并发量适当放宽堆上限 |
+| Nginx + Prometheus/Grafana + OS 页缓存 | 4.0 GiB | 留足内核页缓存防止 OOM |
 
 ---
 
 ## 三、 待做事项与分工清单（Roadmap）
 
-### P0：基线打通与合并（本周优先）
-1. **PR 合并准备**：将 `docs/design-system`（`DESIGN.md`）与 `docs/tech-plan-and-todo`（本文档）合入 `dev`。
-2. **服务器初始化与 CD 打通（华为云 `121.37.68.105`）**：
-   - 使用一次 `root` 权限执行 `ops/deploy/install-server.sh`（装 JDK 21、PG 16、Redis、Nginx）与 `ops/deploy/install-web-sync.sh buaa`（放行前端自动同步）。
-   - 在 `FloatingSoul423/final-code` 配置 `CN_SSH_HOST`、`CN_SSH_USER`、`CN_SSH_PORT`、`CN_SSH_KEY` 与 `production` Environment，跑通首次 `cd-deploy` 上线。
-3. **定稿原件核验**：取回 2026-11-11《软件系统分析与设计.zip》原件，核对 SRS V2.1（69 条 AC）并列出缺口 Issue。
+### P0：基线对齐与本地开发打通（本周优先）
+1. **本地开发与测试跑通**：团队成员拉取 `main` 分支后，配置本地 JDK 21 / Docker Compose，跑通 `./mvnw -B verify` 与 `frontend` 构建测试。
+2. **定稿原件核验**：取回 2026-11-11《软件系统分析与设计.zip》原件，核对 SRS V2.1（69 条 AC）并列出缺口 Issue。
 
 ### P1：核心功能完善与视觉升级（按模块并行）
-4. **前端 Perplexity 风格落地（1–2 人）**：
+3. **前端 Perplexity 风格落地（1–2 人）**：
    - 按 `DESIGN.md` 更新 `frontend/src/styles.css` 与左侧窄导航骨架；
    - 优先改造首页/检索（`HomeView`、`SearchView`）、详情/引文（`AchievementDetailView`）、学者/网络（`ScholarDetailView`、`NetworkView`）及后台表格页；
    - 保证 `npm run typecheck && npm run build && npm test` 全绿。
-5. **后端 69 AC 缺口补齐与邮件通知（1–2 人）**：
+4. **后端 69 AC 缺口补齐与邮件通知（1–2 人）**：
    - 补齐 `core-service` 认领/纠错/引文/权限边界与 `*IT` 集成测试；
    - 接入异步邮件回执通知（带 `SMTP_ENABLED` 开关）；
    - 完善 `ingestion-service` 真实学术源增量采集与限流退避。
-6. **图查询评审、压测与可观测性（1–2 人）**：
-   - 评审 `dev` 的 Neo4j 图投影并完成 PG vs Neo4j 对比压测（10 万 → 100 万数据，视 16G 机器能力评估极限并发）；
-   - 部署 Prometheus + Grafana 监控面板并完成数据库备份恢复演练。
+5. **图查询评审与测试脚本准备（1–2 人）**：
+   - 评审 Neo4j 图投影实现（`ADR-005`），准备好本地与压测脚本（k6 / 种子导入），为最后两周高配压测做准备。
 
-### P2：智能辅助与高阶扩展（视进度推进）
-7. **OCR 辅助审核**：在 `core-service` 接入轻量 RapidOCR（ONNX）预提取认领证明字段。
-8. **AI 消歧与热点总结**：通过外部 LLM API（或独立算力节点）做同名学者消歧与领域热点时序摘要。
+### P2：最后两周高配服务器上线与压测（收尾阶段）
+6. **高配服务器初始化与 CD 上线**：执行 `install-server.sh`、`install-web-sync.sh`，配置 GitHub Secrets 并跑通 `cd-deploy`。
+7. **大规模压测与可观测性**：完成 100 万–500 万规模对比压测、部署 Prometheus + Grafana 监控面板并完成备份恢复演练。
+8. **智能辅助扩展（按余力推进）**：评估接入 RapidOCR 辅助审核与外部 LLM API 消歧/热点总结。
