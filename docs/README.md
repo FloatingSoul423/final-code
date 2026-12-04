@@ -33,3 +33,6 @@
 ## 任务管理
 
 [Issues](https://github.com/CognitaNexus/CognitaNexus/issues) 只跟踪实现、代码质量、数据管道、性能、部署及自动化测试。课程文档已经定稿，不再创建单独的文档编写 Issue。需求变更应在代码 Issue 中注明受影响的定稿条款和验收条件。
+
+
+老师原始要求和定稿核对入口见[课程资料入口](course/README.md)。
