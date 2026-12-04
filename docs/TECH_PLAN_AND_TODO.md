@@ -48,18 +48,24 @@
 | **Prometheus + Grafana + Alertmanager** | 当前有 Actuator 与部署日志，缺少可视化告警面板 | **采纳（P1）**：补齐采集延迟、Inbox 滞后、错误率监控面板 |
 | **Zstd Parquet 大规模导入** | 当前主要走脚本/API 批量写入 | **按需采纳（P1）**：用于 100 万–500 万压测数据快速灌库 |
 
-### 2.3 服务器部署策略与资源配额说明
+### 2.3 服务器部署策略与 500 万规模 / 500 并发性能攻坚方案
 
-- **部署节奏调整（2026-12-04 确认）**：现阶段**暂不实际配置华为云服务器**，开发、联调与功能验收优先在本地环境与 GitHub Actions 7-Job CI 中完成；待**最后两周**启用更高配置的服务器时，再集中开展环境初始化、全量压测与 `cd-deploy` 上线。
-- 若最后两周启用高配机（如 32C 64 GiB），可按外部方案放开图引擎与索引缓冲池；若使用中配机（如 8C 16 GiB），则按以下保守配额运行（禁止本机跑 7B 本地大模型）：
+- **部署节奏（2026-12-04 确认）**：前期在本地环境与 GitHub Actions CI 完成全部高并发架构改造与 10 万～100 万级预演；**最后两周**启用高配服务器（主力业务机 + 同可用区独立发压机）完成 **500 万去重成果规模、500 并发、P95 分位延迟与错误率 $<0.1\%$** 终极验收。
+- **代码库现有 6 大高并发瓶颈（实测 `reports/perf/20261017-201805/load-100vu.json` 在 100 万 + 100 VU 下曾出现 75% 失败率、`p50=5012ms`、`analytics` 0% 成功）及必做改造**：
+  1. **连接池与线程欠配**：当前 `query` Hikari 仅 `16`、`core` 仅 `12`、Redis Lettuce `16`、Tomcat 默认 `200` 线程 → 必须环境变量化，高配压测期放开至 Tomcat `600+`、Hikari `64–96`（配合 PG `max_connections=300`）、Lettuce `64`、Nginx `upstream keepalive 128` 与 `ulimit -n 65535`。
+  2. **公开水位屏障 RPC 放大（`PublicBarrierGuard`）**：当前每次公开查询都同步查 1 次本地库 + 发 1 次跨进程 HTTP 到 `core` → `core` 端水位改读内存原子快照（0 SQL），`query` 端引入 **In-flight Singleflight 请求合并**（同一毫秒并发请求共享同一次飞途屏障校验，既满足零过期缓存的严格撤权线性化，又消除 500 倍内部 HTTP 风暴）。
+  3. **500 万级统计与高频检索缓存防击穿**：`AnalyticsService` 实时聚合在百万级必超时 → 引入**预聚合表/增量物化 + 带 `(generation, publishedRevision, dataNature)` 版本前缀的 Redis 缓存 + Singleflight 互斥回源**；高频检索与 `COUNT(*)` 补齐覆盖索引与版本化缓存；详情接口增加版本化负缓存/布隆过滤器防 404 穿透。
+  4. **500 万数据与图谱高速灌库**：放弃逐条/小批（500 条/批需跑 1 万批）写入，改用 PostgreSQL `COPY` 流式灌库 + Neo4j 大批 `UNWIND` / `neo4j-admin database import` 离线高速建图。
+  5. **压测器连接池与独立发压机**：升级 `tests/perf/load.mjs` 的 `undici.Agent` 连接池上限并提供 `k6` 脚本，压测期采用**同可用区独立发压机**走私网压测，杜绝本机抢占 CPU 与端口池。
+  6. **P95 硬性验收目标**（具体数值与 2026-11-11 定稿 SRS V2.1 最终对齐）：500 万规模 + 500 并发稳定段下，错误率 $<0.1\%$，详情/缓存命中检索 P95 $\le 200\text{ms}$、常规复合检索与统计概览 P95 $\le 500\text{ms}$、有界合作网络与最短路径（$\le 6$ 跳）P95 $\le 1000\text{ms}$。
 
-| 组件 | 8C 16 GiB 参考配额 | 高配压测机（如 64 GiB）说明 |
+| 组件 | 8C 16 GiB 联调参考配额 | 高配压测机（如 32C 64 GiB + 独立发压机）说明 |
 | --- | --- | --- |
-| PostgreSQL 16（三库） | 3.5 GiB | 侧重 Core 事务写入，`shared_buffers` 8 GiB 即可 |
-| Neo4j 5.26（可选启用） | 2.5 GiB | 可放开 heap 与 pagecache 承接百万/千万级图遍历 |
-| 双 Redis（6379 + 6380） | 1.0 GiB | 会话持久化 + 缓存按 LRU 扩容 |
-| 三 Java 服务（Core/Ingestion/Query） | 5.0 GiB | 按并发量适当放宽堆上限 |
-| Nginx + Prometheus/Grafana + OS 页缓存 | 4.0 GiB | 留足内核页缓存防止 OOM |
+| PostgreSQL 16（三库） | 3.5 GiB | `shared_buffers` 16–24 GiB，`max_connections=300`，承载 500 万权威与投影表 |
+| Neo4j 5.26（启用图路由） | 2.5 GiB | heap `8–12 GiB` + pagecache `12–16 GiB`，全内存缓存千万级合作边与学者节点 |
+| 双 Redis（6379 + 6380） | 1.0 GiB | `6380` 扩容至 `8–12 GiB`，承载版本化查询/统计缓存与防穿透结构 |
+| 三 Java 服务（Core/Ingestion/Query） | 5.0 GiB | Query 分配 `6–8 GiB`、Core `4–6 GiB`，支撑 500 并发工作线程与 L1 缓存 |
+| Nginx + Prometheus/Grafana + OS 页缓存 | 4.0 GiB | 预留 `8 GiB+` 内核页缓存防 OOM；独立 `4C 8G` 发压机内网运行 `k6`/`load.mjs` |
 
 ---
 
@@ -67,21 +73,20 @@
 
 ### P0：基线对齐与本地开发打通（本周优先）
 1. **本地开发与测试跑通**：团队成员拉取 `main` 分支后，配置本地 JDK 21 / Docker Compose，跑通 `./mvnw -B verify` 与 `frontend` 构建测试。
-2. **定稿原件核验**：取回 2026-11-11《软件系统分析与设计.zip》原件，核对 SRS V2.1（69 条 AC）并列出缺口 Issue。
+2. **定稿原件核验**：取回 2026-11-11《软件系统分析与设计.zip》原件，核对 SRS V2.1（69 条 AC，特别是 NF 性能与 P95 条款）并列出缺口 Issue。
 
-### P1：核心功能完善与视觉升级（按模块并行）
-3. **前端 Perplexity 风格落地（1–2 人）**：
-   - 按 `DESIGN.md` 更新 `frontend/src/styles.css` 与左侧窄导航骨架；
-   - 优先改造首页/检索（`HomeView`、`SearchView`）、详情/引文（`AchievementDetailView`）、学者/网络（`ScholarDetailView`、`NetworkView`）及后台表格页；
-   - 保证 `npm run typecheck && npm run build && npm test` 全绿。
-4. **后端 69 AC 缺口补齐与邮件通知（1–2 人）**：
-   - 补齐 `core-service` 认领/纠错/引文/权限边界与 `*IT` 集成测试；
-   - 接入异步邮件回执通知（带 `SMTP_ENABLED` 开关）；
-   - 完善 `ingestion-service` 真实学术源增量采集与限流退避。
-5. **图查询评审与测试脚本准备（1–2 人）**：
-   - 评审 Neo4j 图投影实现（`ADR-005`），准备好本地与压测脚本（k6 / 种子导入），为最后两周高配压测做准备。
+### P1：核心功能完善、500 并发架构改造与视觉升级（按模块并行）
+3. **前端 Perplexity 风格落地与请求防抖（成员 4、5）**：
+   - 按 `DESIGN.md` 完成 27 个页面与 10 个组件改版；
+   - 检索联想与筛选增加防抖 + `AbortController` 取消在途旧请求，减少无效并发冲击。
+4. **后端 69 AC 补齐 + 屏障减负与缓存防穿透（成员 1、2）**：
+   - 补齐 `core-service` 业务边界、异步 SMTP 回执（`SMTP_ENABLED=false` 开关）与详情防穿透；
+   - `core` 公开水位端点改内存原子读；准备 500 万级标准化分片 `COPY`/Parquet 高速导入脚本。
+5. **500 万查询/图谱性能优化与 500 并发压测套件（成员 3）**：
+   - 落地 `PublicBarrierGuard` Singleflight 合并、`Analytics/Search` 版本化缓存与预聚合、投影重建并发重试；
+   - 升级 `load.mjs`（`undici` 连接池）与 `k6` 脚本支持 `--vus=500 --maxId=5000000` 及 P95 自动门禁断言。
 
-### P2：最后两周高配服务器上线与压测（收尾阶段）
-6. **高配服务器初始化与 CD 上线**：执行 `install-server.sh`、`install-web-sync.sh`，配置 GitHub Secrets 并跑通 `cd-deploy`。
-7. **大规模压测与可观测性**：完成 100 万–500 万规模对比压测、部署 Prometheus + Grafana 监控面板并完成备份恢复演练。
+### P2：最后两周高配服务器上线与 500 万 / 500 并发终验（收尾阶段）
+6. **高配服务器 + 独立发压机初始化与 CD 上线（成员 5）**：调优 Linux/Nginx/PG/JVM 500 并发参数，跑通 `cd-deploy` 与 Grafana 实时监控。
+7. **500 万规模 + 500 并发全量压测（全员协同，成员 3 主导）**：完成 500 万数据灌库与 Neo4j 建图，输出 PG vs Neo4j P50/P95/P99、RPS、错误率正式报告并完成备份恢复演练。
 8. **智能辅助扩展（按余力推进）**：评估接入 RapidOCR 辅助审核与外部 LLM API 消歧/热点总结。
