@@ -58,7 +58,7 @@ services:
       - '127.0.0.1:${CN_PG_PORT:-5432}:5432'
     # 共享缓冲池默认 128M，加上连接与 WAL 开销，1G 对小规模部署够用且有富余。
     # 调大 shared_buffers 时这个数要同步调大，否则会被 cgroup 杀掉。
-    mem_limit: 1024m
+    mem_limit: ${CN_PG_MEMORY_LIMIT:-1024m}
 
   redis-session:
     image: redis:8-alpine
@@ -85,7 +85,7 @@ services:
     ports:
       - '127.0.0.1:${CN_SESSION_REDIS_PORT:-6379}:6379'
     # 会话只存登录态，容量由活跃用户数决定，不是可丢弃缓存，因此限额给得比缓存实例宽。
-    mem_limit: 128m
+    mem_limit: ${CN_SESSION_REDIS_MEMORY_LIMIT:-128m}
 
   redis-cache:
     image: redis:8-alpine
@@ -118,7 +118,7 @@ services:
     # 必须大于 maxmemory：redis 的 maxmemory 只管数据，实例自身的分配器碎片、复制缓冲区、
     # 客户端输出缓冲都在其外。限额等于 maxmemory 时，淘汰策略还没触发，容器就已经被 cgroup
     # 杀掉了。默认 maxmemory 256mb，因此这里给 384m。
-    mem_limit: 384m
+    mem_limit: ${CN_CACHE_REDIS_MEMORY_LIMIT:-384m}
 
   # ------------------------------ 图数据库 ------------------------------
   #
@@ -190,6 +190,27 @@ services:
       CN_QUERY_SERVICE_TOKEN: ${CN_QUERY_SERVICE_TOKEN:-cn_query_service_dev}
       CN_INGESTION_SERVICE_TOKEN: ${CN_INGESTION_SERVICE_TOKEN:-cn_ingestion_service_dev}
       CN_CLAIM_EVIDENCE_DIR: /app/storage/claim-evidence
+      CN_CLAIM_EVIDENCE_CLEANUP_ENABLED: ${CN_CLAIM_EVIDENCE_CLEANUP_ENABLED:-false}
+      CN_CLAIM_EVIDENCE_RETENTION_DAYS: ${CN_CLAIM_EVIDENCE_RETENTION_DAYS:-90}
+      CN_STORAGE_S3_ENABLED: ${CN_STORAGE_S3_ENABLED:-false}
+      CN_STORAGE_S3_PROOFS_PREFIX: ${CN_STORAGE_S3_PROOFS_PREFIX:-proofs}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      SMTP_ENABLED: ${SMTP_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-smtp.qq.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      CN_OCR_ENABLED: ${CN_OCR_ENABLED:-false}
+      CN_OCR_BASE_URL: ${CN_OCR_BASE_URL:-http://127.0.0.1:8091}
+      CN_OLLAMA_ENABLED: ${CN_OLLAMA_ENABLED:-false}
+      CN_OLLAMA_BASE_URL: ${CN_OLLAMA_BASE_URL:-http://127.0.0.1:11434}
+      CN_OLLAMA_MODEL: ${CN_OLLAMA_MODEL:-qwen2.5:7b}
+      CN_FULL_TEXT_ALLOWED_HOSTS: ${CN_FULL_TEXT_ALLOWED_HOSTS:-}
+      CN_FULL_TEXT_ALLOWED_LICENSES: ${CN_FULL_TEXT_ALLOWED_LICENSES:-}
       # 引导管理员口令必须显式给出：留空会让容器以开发默认口令启动一个可写平台。
       CN_BOOTSTRAP_ADMIN_USERNAME: ${CN_BOOTSTRAP_ADMIN_USERNAME:-cnadmin}
       CN_BOOTSTRAP_ADMIN_PASSWORD: ${CN_BOOTSTRAP_ADMIN_PASSWORD:?必须在 .env 中设置 CN_BOOTSTRAP_ADMIN_PASSWORD}
@@ -199,7 +220,7 @@ services:
       - '127.0.0.1:${CN_CORE_PORT:-8081}:8081'
     # core 承载身份、审核、投递与全部 DDL 迁移，是三个服务里堆需求最大的一个。
     # 1536m 按 MaxRAMPercentage=70 折算，堆上限约 1.05G，非堆留约 480m。
-    mem_limit: 1536m
+    mem_limit: ${CN_CORE_MEMORY_LIMIT:-1536m}
 
   query-service:
     build:
@@ -225,6 +246,23 @@ services:
       SPRING_DATA_REDIS_PORT: '6380'
       CN_CACHE_REDIS_PASSWORD: ${CN_CACHE_REDIS_PASSWORD:-cn_cache_local_dev}
       CN_CORE_BASE_URL: http://core-service:8081
+      CN_KUZU_ENABLED: ${CN_KUZU_ENABLED:-false}
+      CN_KUZU_SNAPSHOT_ROOT: /app/kuzu
+      CN_KUZU_BUFFER_MIB: ${CN_KUZU_BUFFER_MIB:-256}
+      CN_KUZU_QUERY_TIMEOUT_MS: ${CN_KUZU_QUERY_TIMEOUT_MS:-2000}
+      CN_KUZU_MAX_CONCURRENT_SEARCHES: ${CN_KUZU_MAX_CONCURRENT_SEARCHES:-4}
+      CN_KUZU_INCREMENTAL_ENABLED: ${CN_KUZU_INCREMENTAL_ENABLED:-false}
+      CN_KUZU_CACHE_REDIS_ENABLED: ${CN_KUZU_CACHE_REDIS_ENABLED:-false}
+      CN_KUZU_PUBLIC_SEARCH_ENABLED: ${CN_KUZU_PUBLIC_SEARCH_ENABLED:-false}
+      CN_KUZU_ID_BLOOM_ENABLED: ${CN_KUZU_ID_BLOOM_ENABLED:-false}
+      CN_KUZU_NATIVE_SHORTEST_ENABLED: ${CN_KUZU_NATIVE_SHORTEST_ENABLED:-false}
+      CN_KUZU_EMBEDDING_ENABLED: ${CN_KUZU_EMBEDDING_ENABLED:-false}
+      CN_KUZU_EMBEDDING_URL: ${CN_KUZU_EMBEDDING_URL:-http://127.0.0.1:8092}
+      CN_KUZU_EMBEDDING_MODEL: ${CN_KUZU_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      CN_KUZU_EMBEDDING_TIMEOUT_MS: ${CN_KUZU_EMBEDDING_TIMEOUT_MS:-8000}
+      CN_QUERY_ACTUATOR_ENDPOINTS: ${CN_QUERY_ACTUATOR_ENDPOINTS:-health,info}
+      CN_QUERY_GRAPH_QUERY_MODE: ${CN_QUERY_GRAPH_QUERY_MODE:-POSTGRES_ONLY}
+      JAVA_OPTS: ${CN_QUERY_JAVA_OPTS:--XX:MaxRAMPercentage=55 -XX:+UseG1GC}
       # 必须与 cn.outbox.consumer-endpoints 下的键同名，否则事件会以别的 consumerId 落库，
       # 现象是「收到了但水位不动」。
       CN_QUERY_SERVICE_TOKEN: ${CN_QUERY_SERVICE_TOKEN:-cn_query_service_dev}
@@ -238,10 +276,12 @@ services:
       CN_NEO4J_SCOPE: ${CN_NEO4J_SCOPE:-query-public}
       # 默认 false：图库不可达时降级回 PostgreSQL，而不是让 query-service 启动失败被探针摘除。
       CN_NEO4J_FAIL_FAST_ON_STARTUP: ${CN_NEO4J_FAIL_FAST_ON_STARTUP:-false}
+    volumes:
+      - kuzu-data:/app/kuzu
     ports:
       - '127.0.0.1:${CN_QUERY_PORT:-8083}:8083'
-    # 公开查询以读为主，堆需求低于 core。1024m 折算堆上限约 716m。
-    mem_limit: 1024m
+    # 切换时两个 Kùzu 句柄和 JVM 堆应一起纳入容器资源预算。
+    mem_limit: ${CN_QUERY_MEMORY_LIMIT:-1536m}
 
   ingestion-service:
     build:
@@ -280,7 +320,7 @@ services:
       - '127.0.0.1:${CN_INGESTION_PORT:-8082}:8082'
     # 采集是批处理型负载，峰值出现在解析响应而非常驻；此处与 query 同额，但要注意
     # 采集与构建不能同时进行——Maven 编译的内存峰值远高于运行时。
-    mem_limit: 1024m
+    mem_limit: ${CN_INGESTION_MEMORY_LIMIT:-1024m}
 
   web:
     build:
@@ -295,7 +335,7 @@ services:
       - '${CN_WEB_PORT:-8080}:80'
     # nginx 只做静态文件与反向代理，128m 是宽裕的；设上限是为了让它不会在内存紧张时
     # 把别人的份额吃掉——它也是唯一对外暴露的服务，限制它的资源等价于缩小暴露面。
-    mem_limit: 128m
+    mem_limit: ${CN_WEB_MEMORY_LIMIT:-128m}
 
 volumes:
   pgdata:
@@ -304,3 +344,4 @@ volumes:
   # 图投影可重建，但保留卷能让重启后的图不必每次从 PG 重灌；它是派生数据，不属于备份对象。
   neo4jdata:
   neo4jlogs:
+  kuzu-data:

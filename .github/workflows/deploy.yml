@@ -182,8 +182,12 @@ jobs:
           cp ops/deploy/pg-backup.sh ops/deploy/install-backup.sh out/
           cp ops/deploy/install-logging.sh out/
           cp ops/deploy/nginx-cn.conf ops/deploy/install-nginx.sh out/
-          mkdir -p out/systemd
+          mkdir -p out/systemd out/ops/local out/ops/backup out/ops/ai out/ops/verify
           cp ops/deploy/systemd/cn-db-backup.service ops/deploy/systemd/cn-db-backup.timer out/systemd/
+          cp ops/local/import-paper-parquet.py ops/local/export-kuzu-projection.py ops/local/build-kuzu-id-bloom.py ops/local/check-qq-smtp.py out/ops/local/
+          cp ops/backup/s3-backup.py out/ops/backup/
+          cp ops/ai/rapidocr_service.py out/ops/ai/
+          cp ops/verify/kuzu-isolated-smoke.py ops/verify/parquet-intake-smoke.py out/ops/verify/
           du -sh out out/app out/web
 
       - name: 上传构建产物

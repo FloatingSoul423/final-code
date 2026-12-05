@@ -9,6 +9,7 @@
 | `counts.core.sql` / `counts.query.sql` | 分层计数与表体积：把「100 万条」拆成实体数、类型、公开资格、数据性质、关系与边 |
 | `explain.sql` | 与检索／统计／网络实际发出的 SQL 形状一致的固定查询集，含 `EXPLAIN ANALYZE` |
 | `load.mjs` | 活跃用户混合负载生成器（50/20/15/10/5 场景比例、声明思考时间、分位统计） |
+| `load-kuzu.js` | k6 混合读负载，覆盖 BM25、按 ID 查询、合作路径与预期 404 |
 
 编排脚本在 `ops/perf/`：`stage-b.sh`（独立部署 + 建库 + 造数 + 计数 + 计划）、`restore-drill.sh`（备份恢复演练）。
 
@@ -25,3 +26,25 @@
 - 独立实例：`bash ops/local/test-db.sh start`（端口 55432）。
 - 服务需要 Redis：`bash ops/local/start-infra.sh`（沙箱下必须以后台任务承载，否则进程组被回收）。
 - `ops/perf/stage-b.sh up` 是前台阻塞的，调用方要用后台任务承载。
+
+## Kùzu 混合负载
+
+在独立发压机安装 k6，并准备固定 JSON 查询集。各条目的 `dataNature` 必填，按真实数据或合成数据选择作用域。按 ID 的缺失样本可给 `expectedStatus: 404`。
+
+```json
+[
+  { "kind": "search", "q": "example keyword", "dataNature": "SIMULATED" },
+  { "kind": "work", "id": "sample-work", "dataNature": "SIMULATED" },
+  { "kind": "path", "from": "sample-author-a", "to": "sample-author-b", "dataNature": "SIMULATED" }
+]
+```
+
+设置隔离环境地址和查询集后启动。经 Nginx 时在地址加 `/query`。`CN_TEST_P95_MS` 指定本轮测试门槛，默认 500 ms。验收记录应附本轮 VU 数、实际 RPS、失败率、数据性质、查询集、预热时间和运行规格。
+
+```bash
+CN_TEST_QUERY_URL=http://127.0.0.1:8083 \
+CN_TEST_CASES=/path/to/cases.json CN_TEST_VUS=100 \
+CN_TEST_RAMP=30s CN_TEST_DURATION=2m k6 run tests/perf/load-kuzu.js
+```
+
+也可给 `ops/verify/kuzu-isolated-smoke.py` 传入 `--k6-bin`，随隔离合成样本验证 2 VU 混合请求。

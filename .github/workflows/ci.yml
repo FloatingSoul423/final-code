@@ -12,13 +12,14 @@ name: ci
 # 的 dev 需要一个独立记录。两个触发条件都跑 CI，意味着「dev 红了」这件事可见，
 # 而不是要靠一次人工部署才发现。
 #
-# 七个 job 的划分不是按目录，而是按**失败时谁能定位**：
+# 八个 job 的划分不是按目录，而是按**失败时谁能定位**：
 #   backend-quality        编译/单测/覆盖率/架构依赖 —— 代码本身的问题
 #   frontend-quality       类型/单测/构建 + 缓存目录污染 —— 前端工具链的问题
 #   database-integration   Flyway + 真实 PostgreSQL —— SQL、约束、事务、并发
 #   graph-integration      Neo4j 图 Schema 与查询 —— 图能力是否真的可用
 #   cross-service          Outbox/Inbox 事件同步与投影 —— 跨服务一致性
 #   api-contract           公共 API 契约、错误码、分页、鉴权 —— 对外协议
+#   kuzu-and-ops-smoke     Kùzu 隔离烟测 + Parquet/S3/SMTP/AI 脚本与单测 —— 新读投影与运维链路
 #   security               依赖/配置/凭据/工作流权限 —— 泄露与权限
 #
 # 所有外部依赖都是**本 job 内的临时 service 容器**（GitHub-hosted runner），
@@ -617,7 +618,82 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
-  # 7. 安全：依赖、构建配置、凭据、工作流权限
+  # 7. Kùzu 读投影隔离烟测 & 运维脚本检查（无 SSH、无外部凭据、使用临时 PG 16）
+  # ---------------------------------------------------------------------------
+  kuzu-and-ops-smoke:
+    name: Kuzu & Ops Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 校验运维与采集脚本语法
+        run: |
+          python3 -m py_compile \
+            ops/local/import-paper-parquet.py \
+            ops/local/export-kuzu-projection.py \
+            ops/local/build-kuzu-id-bloom.py \
+            ops/local/check-qq-smtp.py \
+            ops/backup/s3-backup.py \
+            ops/ai/rapidocr_service.py \
+            ops/verify/kuzu-isolated-smoke.py \
+            ops/verify/parquet-intake-smoke.py
+
+      - name: 准备隔离 Python 依赖与 PostgreSQL 16 二进制
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyarrow "psycopg[binary]"
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_ctl ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-16
+            sudo systemctl stop postgresql || true
+          fi
+
+      - name: 打包 query-service 并运行 Kùzu / S3 / SMTP / AI 专项测试
+        run: |
+          set -o pipefail
+          chmod +x mvnw
+          ./mvnw -B -ntp -pl services/core-service,services/query-service -am \
+            -Dtest='KuzuSnapshotsTest,KuzuExtensionsTest,KuzuIdBloomTest,KuzuSearchCacheTest,S3ObjectStoreTest,AccountEmailAndSmtpTest,AiReviewAssistServiceTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dspotless.check.skip=true -Djacoco.skip=true \
+            package 2>&1 | tee /tmp/kuzu-smoke-build.log | tail -40
+
+      - name: 运行 Kùzu 隔离端到端烟测（PG16 导出 + BM25 + 年份 + HNSW + Bloom + 撤权 + 指标）
+        run: |
+          set -euo pipefail
+          JAR=$(find services/query-service/target -maxdepth 1 -name 'query-service-*.jar' \
+            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*.jar.original' | head -1)
+          [ -n "$JAR" ] || { echo "未找到 query-service 可执行 jar" >&2; exit 1; }
+          python3 ops/verify/kuzu-isolated-smoke.py \
+            "$JAR" \
+            ops/local/export-kuzu-projection.py \
+            /tmp/cn-kuzu-ci-scratch \
+            --pg-bin /usr/lib/postgresql/16/bin
+
+      - name: 上传诊断日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kuzu-smoke-diagnostics
+          path: /tmp/kuzu-smoke-build.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # 8. 安全：依赖、构建配置、凭据、工作流权限
   # ---------------------------------------------------------------------------
   security:
     name: Security

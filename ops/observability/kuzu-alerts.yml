@@ -1,0 +1,45 @@
+groups:
+  - name: cn-query
+    rules:
+      - alert: CognitaQueryMetricsUnavailable
+        expr: up{job="cn-query"} == 0
+        for: 2m
+        annotations:
+          summary: Query 指标持续无法抓取
+      - alert: CognitaKuzuProjectionBehind
+        expr: (cn_kuzu_source_revision - cn_kuzu_projection_revision > 0) and cn_kuzu_source_revision >= 0
+        for: 2m
+        annotations:
+          summary: Kùzu 水位持续落后于 Query 已发布水位
+      - alert: CognitaKuzuReplayBlocked
+        expr: sum by (instance) (increase(cn_kuzu_replay_total{outcome=~"blocked|error"}[5m])) > 0
+        annotations:
+          summary: Kùzu 增量回放发生阻塞或错误
+      - alert: CognitaQueryInboxBacklog
+        expr: cn_query_inbox_publish_lag > 0
+        for: 5m
+        annotations:
+          summary: Query 已接收修订持续积压
+      - alert: CognitaQueryInboxIsolated
+        expr: increase(cn_query_inbox_isolated_total[5m]) > 0
+        annotations:
+          summary: Query 隔离了无法应用的事件
+      - alert: CognitaQueryInternalDeniedSpike
+        expr: increase(cn_query_internal_denied_total[5m]) > 30
+        annotations:
+          summary: Query 内部端点拒绝计数突增
+      - alert: CognitaQueryHttpAuthDeniedSpike
+        expr: sum by (instance, status) (increase(http_server_requests_seconds_count{job="cn-query",status=~"401|403"}[5m])) > 50
+        for: 1m
+        annotations:
+          summary: Query HTTP 401/403 鉴权拒绝突增
+      - alert: CognitaQueryHttp5xxRateHigh
+        expr: sum by (instance) (rate(http_server_requests_seconds_count{job="cn-query",status=~"5.."}[5m])) > 0.5
+        for: 2m
+        annotations:
+          summary: Query HTTP 5xx 错误率异常升高
+      - alert: CognitaQueryBm25P95LatencyHigh
+        expr: histogram_quantile(0.95, sum by (le, instance) (rate(cn_kuzu_search_duration_seconds_bucket[5m]))) > 0.5
+        for: 3m
+        annotations:
+          summary: Kùzu BM25 检索 P95 延迟超过 500ms

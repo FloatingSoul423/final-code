@@ -1,0 +1,19 @@
+route:
+  receiver: local
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: local
+  # 生产外发邮件模板（需由运维注入独立收件人与凭据，绝不将口令提交至仓库）：
+  # - name: ops-email
+  #   email_configs:
+  #     - to: 'ops-alert@example.edu.cn'
+  #       from: 'alerts@qq.com'
+  #       smarthost: 'smtp.qq.com:465'
+  #       require_tls: true
+  #       auth_username: 'alerts@qq.com'
+  #       auth_password_file: '/run/secrets/alertmanager_smtp_password'
+  #       send_resolved: true
