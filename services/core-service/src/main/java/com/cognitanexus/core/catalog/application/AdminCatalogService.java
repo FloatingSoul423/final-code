@@ -530,6 +530,7 @@ public class AdminCatalogService {
     view.put("contributions", projections.contributionsOf(achievement.id()));
     view.put("topics", projections.topicIdsOf(achievement.id()));
     view.put("topicViews", projections.topicsOf(achievement.id()));
+    view.put("citedAchievementIds", projections.citedAchievementIdsOf(achievement.id()));
     return view;
   }
 

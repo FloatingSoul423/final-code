@@ -1,7 +1,9 @@
 package com.cognitanexus.core.catalog.api;
 
+import com.cognitanexus.core.catalog.application.FullTextLinkService;
 import com.cognitanexus.core.catalog.application.PublicCatalogQueryService;
 import com.cognitanexus.core.catalog.application.ScholarProfileService;
+import com.cognitanexus.core.platform.security.ActorContextHolder;
 import com.cognitanexus.core.platform.web.ApiResponse;
 import com.cognitanexus.core.platform.web.TraceIdHolder;
 import java.time.Duration;
@@ -26,18 +28,30 @@ public class PublicCatalogController {
 
   private final PublicCatalogQueryService publicCatalog;
   private final ScholarProfileService profiles;
+  private final FullTextLinkService fullTextLinks;
 
   public PublicCatalogController(
-      PublicCatalogQueryService publicCatalog, ScholarProfileService profiles) {
+      PublicCatalogQueryService publicCatalog,
+      ScholarProfileService profiles,
+      FullTextLinkService fullTextLinks) {
     this.publicCatalog = publicCatalog;
     this.profiles = profiles;
+    this.fullTextLinks = fullTextLinks;
   }
 
   @GetMapping("/achievements/{achievementId}")
   public ResponseEntity<ApiResponse<Map<String, Object>>> achievement(
       @PathVariable String achievementId) {
-    return ResponseEntity.ok(
-        ApiResponse.ok(publicCatalog.achievementDetail(achievementId), TraceIdHolder.current()));
+    var data = publicCatalog.achievementDetail(achievementId);
+    var response = ResponseEntity.ok().varyBy("Cookie");
+    var actor = ActorContextHolder.currentOrNull();
+    if ("PAPER".equals(data.get("type"))
+        && data.get("id") instanceof String canonicalId
+        && fullTextLinks.available(actor, canonicalId)) {
+      data.put("fullTextAvailable", true);
+      response.cacheControl(CacheControl.noStore());
+    }
+    return response.body(ApiResponse.ok(data, TraceIdHolder.current()));
   }
 
   @GetMapping("/scholars/{scholarId}")

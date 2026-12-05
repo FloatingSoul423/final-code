@@ -3,6 +3,7 @@ package com.cognitanexus.core.portal.infrastructure;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -199,6 +200,24 @@ public interface PortalMapper {
 
   @Select("SELECT count(*) FROM wf_claim_evidence")
   long countEvidence();
+
+  @Select(
+      """
+      SELECT e.id AS id, e.claim_request_id AS claimRequestId, e.file_ref AS fileRef,
+             e.content_hash AS contentHash, e.content_type AS contentType,
+             e.size_bytes AS sizeBytes, e.created_at AS createdAt
+      FROM wf_claim_evidence e
+      JOIN wf_claim_request r ON r.id = e.claim_request_id
+      WHERE r.status IN ('APPROVED', 'REJECTED')
+        AND r.decided_at IS NOT NULL
+        AND r.decided_at < #{cutoff}
+      ORDER BY r.decided_at ASC, e.id ASC
+      LIMIT #{limit}
+      """)
+  List<EvidenceRow> listExpiredEvidence(@Param("cutoff") Instant cutoff, @Param("limit") int limit);
+
+  @Delete("DELETE FROM wf_claim_evidence WHERE id = #{id}")
+  int deleteEvidenceById(@Param("id") String id);
 
   // ---------------------------------------------------------------------------
   // 门户变更申请

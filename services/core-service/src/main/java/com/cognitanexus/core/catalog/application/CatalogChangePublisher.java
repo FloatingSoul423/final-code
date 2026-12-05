@@ -112,6 +112,7 @@ public class CatalogChangePublisher {
     payload.put("contributions", projections.contributionsOf(achievementId));
     payload.put("topics", projections.topicIdsOf(achievementId));
     payload.put("topicViews", projections.topicsOf(achievementId));
+    payload.put("citedAchievementIds", projections.citedAchievementIdsOf(achievementId));
 
     outbox.append(
         OutboxEvent.builder(
