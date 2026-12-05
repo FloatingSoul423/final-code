@@ -23,6 +23,37 @@ public interface NetworkMapper {
 
   record ScholarNameRow(String scholarId, String scholarName, long achievementCount) {}
 
+  record EvidenceRow(String workId, String title, String dataNature) {}
+
+  @Select(
+      """
+      <script>
+      SELECT a.achievement_id AS work_id, a.title, a.data_nature
+      FROM qry_coauthor_edge e JOIN qry_achievement a USING (generation, achievement_id)
+      WHERE e.generation = #{generation} AND e.scholar_a = #{left} AND e.scholar_b = #{right}
+        AND a.visibility = 'PUBLIC' AND a.effective_status = 'EFFECTIVE' AND a.type = 'PAPER'
+        <if test="dataNature != null">AND a.data_nature = #{dataNature}</if>
+        <if test="topicId != null">
+          AND EXISTS (SELECT 1 FROM qry_achievement_topic t
+                      WHERE t.generation = a.generation AND t.achievement_id = a.achievement_id
+                        AND t.topic_id = #{topicId})
+        </if>
+        <if test="organization != null">
+          AND EXISTS (SELECT 1 FROM qry_contribution_org o
+                      WHERE o.generation = a.generation AND o.achievement_id = a.achievement_id
+                        AND o.organization = #{organization})
+        </if>
+      ORDER BY a.achievement_id LIMIT 1
+      </script>
+      """)
+  EvidenceRow firstEvidence(
+      @Param("generation") String generation,
+      @Param("left") String left,
+      @Param("right") String right,
+      @Param("dataNature") String dataNature,
+      @Param("topicId") String topicId,
+      @Param("organization") String organization);
+
   @Select(
       """
       <script>

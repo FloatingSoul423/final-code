@@ -6,6 +6,7 @@ import com.cognitanexus.query.graph.application.GraphProjectionInitializationPro
 import com.cognitanexus.query.graph.application.GraphProjectionStore;
 import com.cognitanexus.query.graph.config.Neo4jGraphProperties;
 import com.cognitanexus.query.graph.schema.Neo4jSchemaInitializer;
+import com.cognitanexus.query.kuzu.KuzuNetworkBackend;
 import com.cognitanexus.query.network.application.GraphNetworkBackend;
 import com.cognitanexus.query.network.application.NetworkGraphQueryMetrics;
 import com.cognitanexus.query.network.application.NetworkGraphQueryService;
@@ -89,14 +90,17 @@ public class NetworkQueryConfiguration {
       NetworkGraphQueryMetrics metrics,
       NetworkParityComparator comparator,
       @Qualifier("graphShadowCompareExecutor") ThreadPoolExecutor shadowExecutor,
-      ObjectProvider<GraphNetworkBackend> graphBackend) {
+      @Qualifier("graphNetworkBackend") ObjectProvider<GraphNetworkBackend> graphBackend,
+      ObjectProvider<KuzuNetworkBackend> kuzuBackend) {
     return new NetworkQueryRouter(
         networkService,
         publicBarrierGuard,
         properties,
         metrics,
         comparator,
-        graphBackend.getIfAvailable(),
+        properties.queryMode().usesKuzu()
+            ? kuzuBackend.getIfAvailable()
+            : graphBackend.getIfAvailable(),
         shadowExecutor);
   }
 

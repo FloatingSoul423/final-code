@@ -110,6 +110,12 @@ public interface ProjectionRepositories {
 
     void deleteEdges(String generation, String achievementId);
 
+    /** 替换单篇成果的站内引用边（citing -> cited），供 Kùzu 增量重放同步 Cites 边。 */
+    default void replaceCitations(
+        String generation, String citingAchievementId, List<String> citedAchievementIds) {}
+
+    default void deleteCitations(String generation, String achievementId) {}
+
     /**
      * 把被合并学者的参与关系与发生时机构整体改挂到幸存学者。
      *

@@ -123,7 +123,11 @@ class ProjectionApplier {
         generation,
         projected,
         contributions,
-        reader.topics(event.payload().get("topicViews"), event.payload().get("topics")));
+        reader.topics(event.payload().get("topicViews"), event.payload().get("topics")),
+        event.payload().containsKey("citedAchievementIds")
+            ? reader.citedAchievementIds(
+                event.payload().get("citedAchievementIds"), projected.achievementId())
+            : null);
     return Outcome.applied("已写入成果投影与派生集合");
   }
 
@@ -261,7 +265,11 @@ class ProjectionApplier {
         survivor.get(),
         contributions,
         reader.topics(
-            survivorProjection.get().get("topicViews"), survivorProjection.get().get("topics")));
+            survivorProjection.get().get("topicViews"), survivorProjection.get().get("topics")),
+        survivorProjection.get().containsKey("citedAchievementIds")
+            ? reader.citedAchievementIds(
+                survivorProjection.get().get("citedAchievementIds"), survivorId)
+            : null);
     return Outcome.applied("合并完成：幸存者投影按 core 权威结果重写，旧标识已建立重定向");
   }
 
@@ -308,7 +316,8 @@ class ProjectionApplier {
       String generation,
       ProjectedAchievement projected,
       List<ProjectedContribution> contributions,
-      List<ProjectedTopic> topics) {
+      List<ProjectedTopic> topics,
+      List<String> citedAchievementIds) {
     readModel.upsertAchievement(generation, projected);
     // 派生集合只为「当前公开可见」的成果保留。撤销发布或收紧为受限之后，若仍按事件里带来的
     // 参与关系与领域照写一遍，投影里就会留下一条已下架成果的作者行与领域行：公开读看不见它
@@ -318,6 +327,12 @@ class ProjectionApplier {
     readModel.replaceContributions(
         generation, projected.achievementId(), visible ? contributions : List.of());
     readModel.replaceTopics(generation, projected.achievementId(), visible ? topics : List.of());
+    if (citedAchievementIds != null) {
+      readModel.replaceCitations(
+          generation, projected.achievementId(), visible ? citedAchievementIds : List.of());
+    } else if (!visible) {
+      readModel.replaceCitations(generation, projected.achievementId(), List.of());
+    }
     rebuildEdges(generation, projected.achievementId());
   }
 
@@ -358,7 +373,11 @@ class ProjectionApplier {
         generation,
         projected,
         contributions,
-        reader.topics(exportItem.get("topicViews"), exportItem.get("topics")));
+        reader.topics(exportItem.get("topicViews"), exportItem.get("topics")),
+        exportItem.containsKey("citedAchievementIds")
+            ? reader.citedAchievementIds(
+                exportItem.get("citedAchievementIds"), projected.achievementId())
+            : null);
     return null;
   }
 

@@ -42,7 +42,7 @@ WORKDIR /app
 
 COPY --from=build /workspace/services/query-service/target/query-service-*.jar /app/app.jar
 
-RUN chown -R app:app /app
+RUN mkdir -p /app/kuzu && chown -R app:app /app
 
 USER app
 

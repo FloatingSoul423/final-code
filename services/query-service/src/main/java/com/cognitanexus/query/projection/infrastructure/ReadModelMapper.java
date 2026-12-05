@@ -168,10 +168,15 @@ public interface ReadModelMapper {
                        RETURNING 1),
            del_edg AS (DELETE FROM qry_coauthor_edge
                        WHERE generation = #{generation} AND achievement_id = #{achievementId}
+                       RETURNING 1),
+           del_cit AS (DELETE FROM qry_citation_edge
+                       WHERE generation = #{generation}
+                         AND (citing_achievement_id = #{achievementId}
+                              OR cited_achievement_id = #{achievementId})
                        RETURNING 1)
       SELECT ((SELECT count(*) FROM del_ach) + (SELECT count(*) FROM del_con)
             + (SELECT count(*) FROM del_org) + (SELECT count(*) FROM del_top)
-            + (SELECT count(*) FROM del_edg))::int AS removed
+            + (SELECT count(*) FROM del_edg) + (SELECT count(*) FROM del_cit))::int AS removed
       """)
   int deleteAchievement(
       @Param("generation") String generation, @Param("achievementId") String achievementId);
@@ -394,6 +399,44 @@ public interface ReadModelMapper {
       """)
   int deleteEdges(
       @Param("generation") String generation, @Param("achievementId") String achievementId);
+
+  // ---------------------------------------------------------------------------
+  // 站内引用边（AD #4）
+  // ---------------------------------------------------------------------------
+
+  @Delete(
+      """
+      DELETE FROM qry_citation_edge
+      WHERE generation = #{generation} AND citing_achievement_id = #{citingAchievementId}
+      """)
+  int deleteCitationsOfCiting(
+      @Param("generation") String generation,
+      @Param("citingAchievementId") String citingAchievementId);
+
+  @Delete(
+      """
+      DELETE FROM qry_citation_edge
+      WHERE generation = #{generation}
+        AND (citing_achievement_id = #{achievementId} OR cited_achievement_id = #{achievementId})
+      """)
+  int deleteCitationsInvolving(
+      @Param("generation") String generation, @Param("achievementId") String achievementId);
+
+  @Insert(
+      """
+      <script>
+      INSERT INTO qry_citation_edge (generation, citing_achievement_id, cited_achievement_id)
+      VALUES
+      <foreach collection="citedIds" item="citedId" separator=",">
+        (#{generation}, #{citingAchievementId}, #{citedId})
+      </foreach>
+      ON CONFLICT (generation, citing_achievement_id, cited_achievement_id) DO NOTHING
+      </script>
+      """)
+  int insertCitations(
+      @Param("generation") String generation,
+      @Param("citingAchievementId") String citingAchievementId,
+      @Param("citedIds") List<String> citedIds);
 
   // ---------------------------------------------------------------------------
   // 合并重定向

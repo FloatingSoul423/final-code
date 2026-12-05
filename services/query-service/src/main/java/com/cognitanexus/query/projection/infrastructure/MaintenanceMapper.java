@@ -164,10 +164,12 @@ public interface MaintenanceMapper {
            del_top AS (DELETE FROM qry_achievement_topic
                        WHERE generation = #{generation} RETURNING 1),
            del_edg AS (DELETE FROM qry_coauthor_edge
+                       WHERE generation = #{generation} RETURNING 1),
+           del_cit AS (DELETE FROM qry_citation_edge
                        WHERE generation = #{generation} RETURNING 1)
       SELECT ((SELECT count(*) FROM del_ach) + (SELECT count(*) FROM del_con)
             + (SELECT count(*) FROM del_org) + (SELECT count(*) FROM del_top)
-            + (SELECT count(*) FROM del_edg))::bigint AS removed
+            + (SELECT count(*) FROM del_edg) + (SELECT count(*) FROM del_cit))::bigint AS removed
       """)
   long purgeGenerationRows(@Param("generation") String generation);
 

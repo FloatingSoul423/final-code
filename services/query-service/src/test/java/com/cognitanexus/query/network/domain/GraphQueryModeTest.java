@@ -71,6 +71,12 @@ class GraphQueryModeTest {
   void enumNamesAreStable() {
     assertThat(Arrays.stream(GraphQueryMode.values()).map(Enum::name))
         .containsExactly(
-            "POSTGRES_ONLY", "SHADOW_COMPARE", "NEO4J_WITH_PG_FALLBACK", "NEO4J_STRICT");
+            "POSTGRES_ONLY",
+            "SHADOW_COMPARE",
+            "NEO4J_WITH_PG_FALLBACK",
+            "NEO4J_STRICT",
+            "KUZU_SHADOW_COMPARE",
+            "KUZU_WITH_PG_FALLBACK",
+            "KUZU_STRICT");
   }
 }

@@ -1,0 +1,149 @@
+package com.cognitanexus.query.kuzu;
+
+import com.cognitanexus.query.consistency.PublicBarrierGuard.BarrierSnapshot;
+import com.cognitanexus.query.kuzu.KuzuSnapshots.Hit;
+import com.cognitanexus.query.platform.util.Digests;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.concurrent.Semaphore;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+/** 查询缓存只接受已通过公开屏障的请求。缓存键绑定快照、修订、检索规则与作用域。 */
+class KuzuSearchCache {
+
+  private static final int MAX_REDIS_JSON_LENGTH = 65_536;
+  private static final Duration REDIS_RETRY_DELAY = Duration.ofSeconds(5);
+
+  private final KuzuSnapshots snapshots;
+  private final ObjectMapper json;
+  private final StringRedisTemplate redis;
+  private final int maxEntries;
+  private final Duration ttl;
+  private final LinkedHashMap<String, Entry> local = new LinkedHashMap<>(16, 0.75f, true);
+  private final Semaphore redisPermits = new Semaphore(2);
+  private volatile long redisRetryAfter = Long.MIN_VALUE;
+
+  KuzuSearchCache(
+      KuzuSnapshots snapshots,
+      ObjectMapper json,
+      StringRedisTemplate redis,
+      int maxEntries,
+      Duration ttl) {
+    this.snapshots = snapshots;
+    this.json = json;
+    this.redis = redis;
+    this.maxEntries = maxEntries;
+    this.ttl = ttl;
+  }
+
+  List<Hit> search(
+      BarrierSnapshot barrier,
+      String snapshot,
+      KuzuSearchQuery query,
+      KuzuSearchPageService.Cursor cursor) {
+    String generation = barrier.activeGeneration();
+    long revision = barrier.publishedRevision();
+    int limit = query.limit() + 1;
+    String after =
+        cursor == null ? "first" : Digests.of(Double.toHexString(cursor.score()), cursor.workId());
+    String key =
+        "cn:query:kuzu:bm25:v2:" + snapshot + ":" + revision + ":" + query.digest() + ":" + after;
+    List<Hit> result = localHit(key);
+    if (result != null) {
+      return result;
+    }
+    result = redisHit(key, limit);
+    if (result != null) {
+      remember(key, result);
+      return result;
+    }
+    result = snapshots.search(generation, revision, snapshot, query, cursor, limit);
+    remember(key, result);
+    rememberInRedis(key, result);
+    return result;
+  }
+
+  private synchronized List<Hit> localHit(String key) {
+    Entry entry = local.get(key);
+    if (entry == null) {
+      return null;
+    }
+    if (System.nanoTime() - entry.cachedAt() >= ttl.toNanos()) {
+      local.remove(key);
+      return null;
+    }
+    return entry.hits();
+  }
+
+  private synchronized void remember(String key, List<Hit> hits) {
+    if (maxEntries == 0) {
+      return;
+    }
+    local.put(key, new Entry(System.nanoTime(), hits));
+    if (local.size() > maxEntries) {
+      local.pollFirstEntry();
+    }
+  }
+
+  private List<Hit> redisHit(String key, int limit) {
+    if (!canUseRedis()) {
+      return null;
+    }
+    try {
+      String payload = redis.opsForValue().get(key);
+      if (payload == null || payload.length() > MAX_REDIS_JSON_LENGTH) {
+        return null;
+      }
+      List<Hit> hits = json.readerForListOf(Hit.class).readValue(payload);
+      if (hits == null
+          || hits.size() > limit
+          || hits.stream()
+              .anyMatch(
+                  hit ->
+                      hit == null
+                          || hit.id() == null
+                          || hit.id().isBlank()
+                          || !Double.isFinite(hit.score()))) {
+        return null;
+      }
+      return List.copyOf(hits);
+    } catch (JsonProcessingException ex) {
+      return null;
+    } catch (DataAccessException ex) {
+      pauseRedis();
+      return null;
+    } finally {
+      redisPermits.release();
+    }
+  }
+
+  private void rememberInRedis(String key, List<Hit> hits) {
+    if (!canUseRedis()) {
+      return;
+    }
+    try {
+      String payload = json.writeValueAsString(hits);
+      if (payload.length() <= MAX_REDIS_JSON_LENGTH) {
+        redis.opsForValue().set(key, payload, ttl);
+      }
+    } catch (JsonProcessingException | DataAccessException ex) {
+      pauseRedis();
+    } finally {
+      redisPermits.release();
+    }
+  }
+
+  private boolean canUseRedis() {
+    return redis != null && System.nanoTime() >= redisRetryAfter && redisPermits.tryAcquire();
+  }
+
+  private void pauseRedis() {
+    redisRetryAfter = System.nanoTime() + REDIS_RETRY_DELAY.toNanos();
+  }
+
+  private record Entry(long cachedAt, List<Hit> hits) {}
+}

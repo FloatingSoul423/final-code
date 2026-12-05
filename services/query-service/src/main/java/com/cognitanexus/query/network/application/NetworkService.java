@@ -281,6 +281,26 @@ public class NetworkService {
     data.put("hops", distance);
     data.put("path", path);
     data.put("pathNodes", nodeViews(generation, path));
+    List<Map<String, Object>> evidence = new ArrayList<>();
+    for (int hop = 1; hop < path.size(); hop++) {
+      String start = path.get(hop - 1);
+      String end = path.get(hop);
+      boolean ascending = start.compareTo(end) < 0;
+      var work =
+          mapper.firstEvidence(
+              generation,
+              ascending ? start : end,
+              ascending ? end : start,
+              nature,
+              topicId,
+              organization);
+      if (work != null) {
+        evidence.add(
+            NetworkResponseBuilder.evidence(
+                start, end, work.workId(), work.title(), work.dataNature()));
+      }
+    }
+    data.put("hopEvidence", evidence);
     data.put(
         "withinLimits",
         NetworkResponseBuilder.withinLimits(

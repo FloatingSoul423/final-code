@@ -65,7 +65,8 @@ class NetworkQueryConfigurationTest {
             configuration.networkParityComparator(),
             configuration.graphShadowCompareExecutor(
                 new NetworkGraphQueryProperties("POSTGRES_ONLY", null, null), metrics),
-            emptyProvider());
+            emptyProvider(),
+            null);
 
     assertThat(router.effectiveMode()).isEqualTo(GraphQueryMode.POSTGRES_ONLY);
     assertThat(router.metricsSnapshot()).containsEntry("graphBackendPresent", false);

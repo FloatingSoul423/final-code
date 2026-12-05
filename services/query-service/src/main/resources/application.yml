@@ -74,7 +74,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: ${CN_QUERY_ACTUATOR_ENDPOINTS:health,info}
   endpoint:
     health:
       show-details: when-authorized
@@ -101,6 +101,29 @@ cn:
     connect-timeout: 2s
     request-timeout: 3s
   query:
+    kuzu:
+      enabled: ${CN_KUZU_ENABLED:false}
+      snapshot-root: ${CN_KUZU_SNAPSHOT_ROOT:./data/kuzu}
+      buffer-mib: ${CN_KUZU_BUFFER_MIB:256}
+      query-timeout-ms: ${CN_KUZU_QUERY_TIMEOUT_MS:2000}
+      max-concurrent-searches: ${CN_KUZU_MAX_CONCURRENT_SEARCHES:4}
+      reload-interval-ms: ${CN_KUZU_RELOAD_INTERVAL_MS:5000}
+      incremental-enabled: ${CN_KUZU_INCREMENTAL_ENABLED:false}
+      incremental-interval-ms: ${CN_KUZU_INCREMENTAL_INTERVAL_MS:5000}
+      incremental-max-revisions: ${CN_KUZU_INCREMENTAL_MAX_REVISIONS:10000}
+      incremental-max-works: ${CN_KUZU_INCREMENTAL_MAX_WORKS:2000}
+      incremental-max-authorships: ${CN_KUZU_INCREMENTAL_MAX_AUTHORSHIPS:100000}
+      cache-local-entries: ${CN_KUZU_CACHE_LOCAL_ENTRIES:256}
+      cache-ttl: ${CN_KUZU_CACHE_TTL:20s}
+      cache-redis-enabled: ${CN_KUZU_CACHE_REDIS_ENABLED:false}
+      public-search-enabled: ${CN_KUZU_PUBLIC_SEARCH_ENABLED:false}
+      id-bloom-enabled: ${CN_KUZU_ID_BLOOM_ENABLED:false}
+      native-shortest-enabled: ${CN_KUZU_NATIVE_SHORTEST_ENABLED:false}
+      embedding:
+        enabled: ${CN_KUZU_EMBEDDING_ENABLED:false}
+        base-url: ${CN_KUZU_EMBEDDING_URL:http://127.0.0.1:8092}
+        model: ${CN_KUZU_EMBEDDING_MODEL:BAAI/bge-small-en-v1.5}
+        timeout-ms: ${CN_KUZU_EMBEDDING_TIMEOUT_MS:8000}
     graph:
       # 图投影默认关闭：不连图库、不执行 DDL、不改变现有 PG 合作网络的任何行为。
       # 打开前先确认 Neo4j 已就绪并执行过 schema（启动时也会幂等执行一遍）。

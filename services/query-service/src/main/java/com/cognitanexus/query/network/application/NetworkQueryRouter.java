@@ -14,6 +14,8 @@ import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 合作网络查询路由：在 PostgreSQL 权威实现与图投影实现之间切换。
@@ -105,6 +107,7 @@ public class NetworkQueryRouter {
   }
 
   /** 自我网络。签名与 {@link NetworkService#neighborhood} 相同，控制器无需感知路由细节。 */
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Map<String, Object> neighborhood(
       String scholarId,
       int depth,
@@ -139,6 +142,7 @@ public class NetworkQueryRouter {
   }
 
   /** 最短合作路径。签名与 {@link NetworkService#shortestPath} 相同。 */
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Map<String, Object> shortestPath(
       String from, String to, String dataNature, String topicId, String organization) {
     PublicBarrierGuard.BarrierSnapshot barrier = barrierGuard.assertPubliclyServed();
@@ -204,7 +208,7 @@ public class NetworkQueryRouter {
             operation,
             requestKey,
             status.describe());
-        throw strictRejection(status);
+        throw strictRejection(mode, status);
       }
       metrics.recordFallback(status);
       log.warn(
@@ -239,12 +243,13 @@ public class NetworkQueryRouter {
     if (mode.requiresGraph()) {
       metrics.recordStrictRejection(null);
       log.error(
-          "NEO4J_STRICT 模式图查询失败且不允许降级：operation={}, request={}, error={}。",
+          "{} 模式图查询失败且不允许降级：operation={}, request={}, error={}。",
+          mode,
           operation,
           requestKey,
           failure.getClass().getSimpleName());
       throw new BusinessException(
-          ErrorCode.DEPENDENCY_UNAVAILABLE, "图查询不可用，NEO4J_STRICT 模式不允许降级到 PostgreSQL，请稍后重试");
+          ErrorCode.DEPENDENCY_UNAVAILABLE, "图查询不可用，" + mode + " 模式不允许降级到 PostgreSQL，请稍后重试");
     }
     log.warn(
         "图查询失败，已降级到 PostgreSQL：operation={}, request={}, error={}。",
@@ -389,12 +394,13 @@ public class NetworkQueryRouter {
     }
   }
 
-  private static BusinessException strictRejection(GraphProjectionStatus status) {
+  private static BusinessException strictRejection(
+      GraphQueryMode mode, GraphProjectionStatus status) {
     ErrorCode code =
         GraphProjectionStatus.PROJECTION_META_UNREADABLE.equals(status.reasonCode())
             ? ErrorCode.DEPENDENCY_UNAVAILABLE
             : ErrorCode.VIEW_UPDATING;
-    return new BusinessException(code, "图查询不可用且当前为 NEO4J_STRICT 模式（不允许降级）：" + status.reason());
+    return new BusinessException(code, "图查询不可用且当前为 " + mode + " 模式（不允许降级）：" + status.reason());
   }
 
   private static String neighborhoodKey(

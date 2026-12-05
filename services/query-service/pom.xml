@@ -33,6 +33,10 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
     <!-- OpenAPI 文档：/v3/api-docs 与 /swagger-ui/index.html。核心服务的文档需要登录后访问。 -->
     <dependency>
       <groupId>org.springdoc</groupId>
@@ -58,6 +62,11 @@
     <dependency>
       <groupId>org.neo4j.driver</groupId>
       <artifactId>neo4j-java-driver</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.kuzudb</groupId>
+      <artifactId>kuzu</artifactId>
+      <version>0.11.3</version>
     </dependency>
     <dependency>
       <groupId>org.postgresql</groupId>

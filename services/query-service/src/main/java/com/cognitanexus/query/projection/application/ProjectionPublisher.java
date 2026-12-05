@@ -4,7 +4,10 @@ import com.cognitanexus.query.projection.application.ProjectionRepositories.Inbo
 import com.cognitanexus.query.projection.domain.ConsumerProgress;
 import com.cognitanexus.query.projection.domain.InboxEventRecord;
 import com.cognitanexus.sharedkernel.BusinessException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -28,6 +31,8 @@ public class ProjectionPublisher {
   private final ProjectionPreparer preparer;
   private final ProjectionUnitOfWork unitOfWork;
   private final ProjectionProperties properties;
+  private final Counter isolatedEvents;
+  private final AtomicLong publicationLag = new AtomicLong();
 
   /** 上一次已经报告过的空洞特征（已发布水位:最早收到修订），用于抑制重复告警。 */
   private volatile String reportedGap;
@@ -36,11 +41,14 @@ public class ProjectionPublisher {
       InboxStore inbox,
       ProjectionPreparer preparer,
       ProjectionUnitOfWork unitOfWork,
-      ProjectionProperties properties) {
+      ProjectionProperties properties,
+      MeterRegistry meters) {
     this.inbox = inbox;
     this.preparer = preparer;
     this.unitOfWork = unitOfWork;
     this.properties = properties;
+    this.isolatedEvents = meters.counter("cn.query.inbox.isolated");
+    meters.gauge("cn.query.inbox.publish.lag", publicationLag);
   }
 
   /** 一轮发布的计数结果。 */
@@ -55,6 +63,7 @@ public class ProjectionPublisher {
   public PublishOutcome publishPending(String consumerId, int maxEvents) {
     ConsumerProgress progress = inbox.readProgress(consumerId);
     long published = progress.publishedRevision();
+    publicationLag.set(progress.publishLag());
     int applied = 0;
     int isolated = 0;
     int failed = 0;
@@ -111,9 +120,11 @@ public class ProjectionPublisher {
         case APPLIED -> {
           applied++;
           published = result.publishedRevision();
+          publicationLag.set(Math.max(0, progress.receivedRevision() - published));
         }
         case ISOLATED -> {
           isolated++;
+          isolatedEvents.increment();
           log.error(
               "事件被隔离，发布水位停在此处等待人工处理 revision={} eventId={} reason={}",
               event.catalogRevision(),

@@ -1,10 +1,12 @@
 package com.cognitanexus.query.projection.application;
 
+import com.cognitanexus.query.kuzu.KuzuChangeCapture;
 import com.cognitanexus.query.projection.application.ProjectionRepositories.InboxStore;
 import com.cognitanexus.query.projection.domain.ConsumerProgress;
 import com.cognitanexus.query.projection.domain.InboxEventRecord;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,10 +33,13 @@ class ProjectionUnitOfWork {
 
   private final InboxStore inbox;
   private final ProjectionApplier applier;
+  private final KuzuChangeCapture kuzu;
 
-  ProjectionUnitOfWork(InboxStore inbox, ProjectionApplier applier) {
+  ProjectionUnitOfWork(
+      InboxStore inbox, ProjectionApplier applier, ObjectProvider<KuzuChangeCapture> kuzu) {
     this.inbox = inbox;
     this.applier = applier;
+    this.kuzu = kuzu.getIfAvailable();
   }
 
   /** 单条事件的应用结果。 */
@@ -68,8 +73,11 @@ class ProjectionUnitOfWork {
           progress.publishedRevision());
     }
 
-    ProjectionApplier.Outcome outcome =
-        applier.apply(progress.activeGeneration(), event, survivorProjection);
+    String generation = progress.activeGeneration();
+    if (kuzu != null) {
+      kuzu.begin(generation, expected);
+    }
+    ProjectionApplier.Outcome outcome = applier.apply(generation, event, survivorProjection);
 
     if (outcome.shouldIsolate()) {
       // 隔离而不推进水位：水位必须停在这一条上，让「视图落后」这件事在一致性接口上可见，
@@ -79,6 +87,9 @@ class ProjectionUnitOfWork {
           ApplyResult.Status.ISOLATED, outcome.note(), progress.publishedRevision());
     }
 
+    if (kuzu != null) {
+      kuzu.finish(generation, expected);
+    }
     inbox.markApplied(event.id());
     inbox.advancePublishedRevision(consumerId, event.catalogRevision());
     return new ApplyResult(ApplyResult.Status.APPLIED, outcome.note(), event.catalogRevision());
