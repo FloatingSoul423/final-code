@@ -104,15 +104,17 @@ watch(() => scope.nature, load)
         年份、机构、引用量等字段缺失时如实标注为未知，不以默认值填补。
       </p>
 
-      <form class="hero-search" @submit.prevent="heroSearch">
+      <form class="hero-search cn-composer" @submit.prevent="heroSearch">
         <input
           v-model="heroKeyword"
           type="search"
+          data-search-input="primary"
           aria-label="成果检索关键词"
-          placeholder="输入题名关键词、发表载体或 DOI"
+          placeholder="输入题名关键词、发表载体或 DOI（按 / 快速聚焦）"
         />
-        <button type="submit">检索成果</button>
-        <RouterLink class="btn" to="/search?scope=scholars">按姓名找学者</RouterLink>
+        <kbd class="cn-kbd" aria-hidden="true">/</kbd>
+        <button class="cn-btn-primary" type="submit">检索成果</button>
+        <RouterLink class="cn-btn-tonal small" to="/search?scope=scholars">找学者</RouterLink>
       </form>
 
       <div class="hero-modes">
@@ -122,14 +124,16 @@ watch(() => scope.nature, load)
             v-model="heroYearFrom"
             type="number"
             placeholder="如 2018"
-            style="width: 92px; height: 26px; font-size: 12.5px; display: inline-block"
+            style="width: 92px; height: 28px; font-size: 12.5px; display: inline-block; margin-left: 4px"
           />
         </span>
         <span>·</span>
+        <RouterLink to="/indexed"><strong>500 万 Kùzu 索引库</strong></RouterLink>
+        <span>·</span>
         <RouterLink to="/search">高级检索与筛选</RouterLink>
         <span>·</span>
-        <span>·</span>
         <RouterLink to="/hotspots">关键词热点</RouterLink>
+        <span>·</span>
         <RouterLink to="/network">合作网络查询</RouterLink>
       </div>
     </section>

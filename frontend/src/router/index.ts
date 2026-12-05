@@ -16,6 +16,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '成果检索' },
   },
   {
+    path: '/indexed',
+    name: 'indexed',
+    component: () => import('@/views/IndexedExploreView.vue'),
+    meta: { title: '500万索引库（Kùzu）' },
+  },
+  {
     path: '/achievements/:id',
     name: 'achievement',
     component: () => import('@/views/AchievementDetailView.vue'),

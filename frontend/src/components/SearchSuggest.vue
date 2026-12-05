@@ -190,6 +190,7 @@ function reopen() {
     <input
       :value="modelValue"
       type="search"
+      data-search-input="fallback"
       :placeholder="placeholder"
       :aria-label="ariaLabel"
       role="combobox"

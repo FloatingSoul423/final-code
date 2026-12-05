@@ -6,7 +6,7 @@
  * 把错误翻译成文案——文案属于视图，语义属于接口层。
  */
 
-import { request, requestEnvelope } from './http'
+import { request, requestEnvelope, serviceUrl } from './http'
 import type {
   AnalyticsOverview,
   CitationBatch,
@@ -159,6 +159,185 @@ export const queryApi = {
   consistency() {
     return request<ConsistencyView>('query', '/api/v1/public/consistency')
   },
+
+  indexedSearch(params: {
+    q: string
+    dataNature?: string
+    type?: string
+    topic?: string
+    organization?: string
+    yearFrom?: number
+    yearTo?: number
+    limit?: number
+    cursor?: string
+  }) {
+    return request<KuzuSearchPage>('query', '/api/v1/public/search/indexed-achievements', {
+      query: { ...params },
+    })
+  },
+
+  indexedWork(id: string, dataNature?: string) {
+    return request<KuzuWorkDetail>(
+      'query',
+      `/api/v1/public/search/indexed-achievements/${encodeURIComponent(id)}`,
+      { query: { dataNature } },
+    )
+  },
+
+  indexedCitations(
+    id: string,
+    params: { direction?: string; hops?: number; topK?: number; dataNature?: string } = {},
+  ) {
+    return request<KuzuCitationGraph>(
+      'query',
+      `/api/v1/public/search/indexed-achievements/${encodeURIComponent(id)}/citations`,
+      { query: { ...params } },
+    )
+  },
+
+  indexedOverview(dataNature?: string) {
+    return request<KuzuIndexedOverview>('query', '/api/v1/public/search/indexed-overview', {
+      query: { dataNature },
+    })
+  },
+
+  indexedFacets(dataNature?: string, limit = 20) {
+    return request<KuzuIndexedFacets>('query', '/api/v1/public/search/indexed-facets', {
+      query: { dataNature, limit },
+    })
+  },
+
+  indexedSemanticStatus() {
+    return request<KuzuSemanticStatus>('query', '/api/v1/public/search/indexed-semantic/status')
+  },
+
+  indexedSemanticSearch(params: { q: string; dataNature?: string; limit?: number }) {
+    return request<KuzuSemanticPage>('query', '/api/v1/public/search/indexed-semantic', {
+      query: { ...params },
+    })
+  },
+}
+
+export interface KuzuSearchHit {
+  id: string
+  score: number
+  title: string
+  type: string
+  dataNature: string
+  publicationYear?: number | null
+  fullTextUrl?: string | null
+  sourceName?: string | null
+  sourceUrl?: string | null
+}
+
+export interface KuzuSearchPage {
+  generation: string
+  publishedRevision: number
+  dataNatureScope: string
+  ruleVersion: string
+  queryVersion: string
+  items: KuzuSearchHit[]
+  nextCursor?: string
+}
+
+export interface KuzuWorkDetail {
+  id: string
+  title: string
+  abstractText?: string | null
+  type: string
+  dataNature: string
+  publicationYear?: number | null
+  publishedRevision: number
+  fullTextUrl?: string | null
+  sourceName?: string | null
+  sourceUrl?: string | null
+  authors?: string[]
+  authorCount?: number
+  authorsTruncated?: boolean
+  topics?: string[]
+  organizations?: string[]
+  inSiteCitedCount?: number | null
+  inSiteReferenceCount?: number | null
+}
+
+export interface KuzuSemanticStatus {
+  available: boolean
+  encoderEnabled: boolean
+  encoderModel?: string | null
+  snapshotVectorReady: boolean
+  snapshotModel?: string | null
+  snapshotDimension?: number | null
+  snapshotRevision?: number | null
+  generation: string
+  publishedRevision: number
+  reason: string
+}
+
+export interface KuzuSemanticHit {
+  id: string
+  title: string
+  dataNature: string
+  distance: number
+}
+
+export interface KuzuSemanticPage {
+  generation: string
+  publishedRevision: number
+  dataNatureScope: string
+  model: string
+  query: string
+  items: KuzuSemanticHit[]
+}
+
+export interface KuzuCitationNode {
+  id: string
+  title: string
+  type: string
+  dataNature: string
+  publicationYear?: number
+  inSiteCitedCount: number
+  hop: number
+}
+
+export interface KuzuCitationEdge {
+  citingId: string
+  citedId: string
+  hop: number
+  direction: string
+}
+
+export interface KuzuCitationGraph {
+  rootId: string
+  publishedRevision: number
+  direction: string
+  hops: number
+  topK: number
+  dataNatureScope: string
+  truncated: boolean
+  nodes: KuzuCitationNode[]
+  edges: KuzuCitationEdge[]
+}
+
+export interface KuzuIndexedOverview {
+  generation: string
+  publishedRevision: number
+  dataNatureScope: string
+  totalAchievements: number
+  distinctScholars: number
+  qualifiedAuthorships: number
+  inSiteCitations?: number
+  byType: Record<string, number>
+  byYear: { year: number; count: number }[]
+}
+
+export interface KuzuIndexedFacets {
+  generation: string
+  publishedRevision: number
+  dataNatureScope: string
+  types: { value: string; count: number }[]
+  topics: { value: string; count: number }[]
+  organizations: { value: string; count: number }[]
+  years: { year: number; count: number }[]
 }
 
 /* ------------------------------- core-service ------------------------------- */
@@ -215,6 +394,13 @@ export const publicApi = {
     return request<PublicAchievementDetail & Record<string, unknown>>(
       'core',
       `/api/v1/public/achievements/${achievementId}`,
+    )
+  },
+
+  fullTextHref(achievementId: string) {
+    return serviceUrl(
+      'core',
+      `/api/v1/public/achievements/${encodeURIComponent(achievementId)}/full-text`,
     )
   },
 
@@ -405,6 +591,42 @@ export const accountApi = {
    */
   exportAccountData() {
     return requestEnvelope<Blob>('core', '/api/v1/account/export', { responseType: 'blob' })
+  },
+
+  /** 账号已验证通知邮箱状态（认领审核回执收件人）。 */
+  emailStatus() {
+    return request<{
+      email?: string | null
+      verified: boolean
+      verifiedAt?: string | null
+      smtpEnabled: boolean
+    }>('core', '/api/v1/account/email')
+  },
+
+  requestEmailCode(email: string) {
+    return request<{ email: string; expiresAt: string; smtpEnabled: boolean; note: string }>(
+      'core',
+      '/api/v1/account/email/verification-code',
+      { method: 'POST', body: { email } },
+    )
+  },
+
+  verifyEmail(email: string, code: string) {
+    return request<{
+      email?: string | null
+      verified: boolean
+      verifiedAt?: string | null
+      smtpEnabled: boolean
+    }>('core', '/api/v1/account/email/verify', { method: 'POST', body: { email, code } })
+  },
+
+  unbindEmail() {
+    return request<{
+      email?: string | null
+      verified: boolean
+      verifiedAt?: string | null
+      smtpEnabled: boolean
+    }>('core', '/api/v1/account/email', { method: 'DELETE' })
   },
 
   /** 当前待处理的注销申请。没有申请时 open=false。 */
@@ -1432,6 +1654,92 @@ export const opsApi = {
       method: 'POST',
       query: { consumerId },
       csrf: false,
+    })
+  },
+}
+
+/* --------------------- core-service AI 辅助（AD #5，仅建议） --------------------- */
+
+export interface AiOcrSuggestion {
+  claimId: string
+  evidenceId: string
+  provider: string
+  advisoryOnly: boolean
+  lineCount: number
+  averageConfidence: number
+  scholarNameMatched: boolean
+  matchedKeywords: string[]
+  extractedText: string
+  generatedAt: string
+  disclaimer: string
+}
+
+export interface AiScholarSnippet {
+  id: string
+  name: string
+  affiliations: string[]
+  topics: string[]
+  sampleTitles: string[]
+  orcid?: string | null
+}
+
+export interface AiDisambiguationSuggestion {
+  candidateId?: string | null
+  provider: string
+  model: string
+  advisoryOnly: boolean
+  recommendation: 'LIKELY_SAME' | 'LIKELY_DIFFERENT' | 'UNCERTAIN' | string
+  confidence: number
+  reasoning: string
+  matchedSignals: string[]
+  conflictSignals: string[]
+  generatedAt: string
+  disclaimer: string
+}
+
+export interface AiHotspotSummarySuggestion {
+  provider: string
+  model: string
+  advisoryOnly: boolean
+  summary: string
+  highlights: string[]
+  citedKeywords: string[]
+  generatedAt: string
+  disclaimer: string
+}
+
+export const aiApi = {
+  ocrClaimEvidence(claimId: string, evidenceId: string, expectedScholarName?: string) {
+    return request<AiOcrSuggestion>(
+      'core',
+      `/api/v1/admin/core/ai/claims/${encodeURIComponent(claimId)}/evidence/${encodeURIComponent(evidenceId)}/ocr`,
+      {
+        method: 'POST',
+        query: expectedScholarName ? { expectedScholarName } : undefined,
+      },
+    )
+  },
+
+  disambiguate(input: {
+    candidateId?: string
+    left: AiScholarSnippet
+    right: AiScholarSnippet
+  }) {
+    return request<AiDisambiguationSuggestion>('core', '/api/v1/admin/core/ai/disambiguate', {
+      method: 'POST',
+      body: input,
+    })
+  },
+
+  hotspotSummary(input: {
+    dataNature?: string
+    yearFrom?: number | null
+    yearTo?: number | null
+    keywords: { keyword: string; count: number; peakYear?: number | null }[]
+  }) {
+    return request<AiHotspotSummarySuggestion>('core', '/api/v1/admin/core/ai/hotspot-summary', {
+      method: 'POST',
+      body: input,
     })
   },
 }

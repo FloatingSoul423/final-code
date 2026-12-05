@@ -228,6 +228,7 @@ export interface PathResult {
   hops: number
   path: string[]
   pathNodes: GraphNode[]
+  hopEvidence?: { from: string; to: string; workId: string; title: string; dataNature: string }[]
   withinLimits: boolean
   pathRule: string
   note?: string
@@ -299,6 +300,7 @@ export interface PublicAchievementDetail {
   visibility: string
   effectiveStatus: string
   version: number
+  fullTextAvailable?: boolean
   paper?: {
     doi: string | null
     venue: string | null

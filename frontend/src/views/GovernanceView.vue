@@ -13,7 +13,7 @@
  */
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { adminApi } from '@/api'
+import { adminApi, aiApi, type AiDisambiguationSuggestion } from '@/api'
 import { describeError } from '@/composables/useAsync'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 
@@ -53,6 +53,68 @@ const INTEGRITY_TYPES = [
   { value: 'CORRECTION', label: '更正（主体仍成立）' },
   { value: 'RETRACTION', label: '撤稿（不再作为有效研究引用）' },
 ]
+
+// AD #5: Ollama 同名学者消歧辅助（严格 advisoryOnly=true，绝不自动合并）
+const disambigForm = reactive({
+  candidateId: '',
+  leftId: 'OA:A5074510607',
+  leftName: 'Wei Zhang',
+  leftAffiliations: 'Beihang University',
+  leftTopics: 'Graph Database, Machine Learning',
+  leftTitles: 'Scalable Academic Knowledge Graphs',
+  leftOrcid: '',
+  rightId: 'OA:A5036667256',
+  rightName: 'Wei Zhang',
+  rightAffiliations: 'Beihang University, School of Computer Science',
+  rightTopics: 'Knowledge Graphs, Information Retrieval',
+  rightTitles: 'Embedded Columnar Graph Retrieval at Scale',
+  rightOrcid: '',
+})
+const disambigLoading = ref(false)
+const disambigError = ref('')
+const disambigResult = ref<AiDisambiguationSuggestion | null>(null)
+
+function splitCsv(raw: string): string[] {
+  return raw
+    .split(/[,，;\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+async function runAiDisambiguation() {
+  if (!disambigForm.leftName.trim() || !disambigForm.rightName.trim()) {
+    disambigError.value = '请至少填写左右两条学者档案的姓名。'
+    return
+  }
+  disambigLoading.value = true
+  disambigError.value = ''
+  try {
+    disambigResult.value = await aiApi.disambiguate({
+      candidateId: disambigForm.candidateId.trim() || undefined,
+      left: {
+        id: disambigForm.leftId.trim() || 'left',
+        name: disambigForm.leftName.trim(),
+        affiliations: splitCsv(disambigForm.leftAffiliations),
+        topics: splitCsv(disambigForm.leftTopics),
+        sampleTitles: splitCsv(disambigForm.leftTitles),
+        orcid: disambigForm.leftOrcid.trim() || null,
+      },
+      right: {
+        id: disambigForm.rightId.trim() || 'right',
+        name: disambigForm.rightName.trim(),
+        affiliations: splitCsv(disambigForm.rightAffiliations),
+        topics: splitCsv(disambigForm.rightTopics),
+        sampleTitles: splitCsv(disambigForm.rightTitles),
+        orcid: disambigForm.rightOrcid.trim() || null,
+      },
+    })
+  } catch (cause) {
+    disambigResult.value = null
+    disambigError.value = describeError(cause).message
+  } finally {
+    disambigLoading.value = false
+  }
+}
 
 /**
  * 工作台概览。
@@ -1599,6 +1661,82 @@ onMounted(loadAll)
               </div>
             </div>
           </AsyncBlock>
+        </div>
+      </div>
+
+      <!-- AD #5: Ollama 同名学者消歧辅助面板（仅建议，绝不自动合并） -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2>AI 同名学者消歧辅助（Ollama · 仅建议）</h2>
+          <span class="cn-badge cn-badge--warn">advisoryOnly · 不触发自动合并</span>
+        </div>
+        <div class="panel-body">
+          <div class="notice warn tiny" style="margin-bottom: 12px">
+            本功能调用私有部署的 Ollama 小模型对两条学者档案结构化字段进行比对分析，输出
+            <span class="mono">LIKELY_SAME / LIKELY_DIFFERENT / UNCERTAIN</span>
+            参考建议并记录审计；<strong>系统绝不据此自动合并任何实体</strong>，仍需人工在上方的实体合并台账中写明依据提交。
+          </div>
+
+          <div class="grid cols-2" style="margin-bottom: 10px">
+            <div class="cn-subcard">
+              <h3 style="margin-bottom: 8px">档案 A</h3>
+              <div class="field"><label>学者 ID</label><input v-model="disambigForm.leftId" class="mono" /></div>
+              <div class="field"><label>姓名</label><input v-model="disambigForm.leftName" /></div>
+              <div class="field"><label>机构（逗号分隔）</label><input v-model="disambigForm.leftAffiliations" /></div>
+              <div class="field"><label>研究方向</label><input v-model="disambigForm.leftTopics" /></div>
+              <div class="field"><label>代表作题名</label><input v-model="disambigForm.leftTitles" /></div>
+            </div>
+            <div class="cn-subcard">
+              <h3 style="margin-bottom: 8px">档案 B</h3>
+              <div class="field"><label>学者 ID</label><input v-model="disambigForm.rightId" class="mono" /></div>
+              <div class="field"><label>姓名</label><input v-model="disambigForm.rightName" /></div>
+              <div class="field"><label>机构（逗号分隔）</label><input v-model="disambigForm.rightAffiliations" /></div>
+              <div class="field"><label>研究方向</label><input v-model="disambigForm.rightTopics" /></div>
+              <div class="field"><label>代表作题名</label><input v-model="disambigForm.rightTitles" /></div>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button
+              type="button"
+              class="cn-btn-primary small"
+              :disabled="disambigLoading"
+              @click="runAiDisambiguation"
+            >
+              {{ disambigLoading ? 'Ollama 分析中（CPU 约 3–12 秒）…' : '生成消歧辅助建议' }}
+            </button>
+          </div>
+
+          <div v-if="disambigError" class="notice danger tiny" style="margin-top: 10px">{{ disambigError }}</div>
+
+          <div v-if="disambigResult" class="cn-ai-advisory" style="margin-top: 12px">
+            <div class="cn-ai-advisory-head">
+              <span
+                :class="[
+                  'cn-badge',
+                  disambigResult.recommendation === 'LIKELY_SAME'
+                    ? 'cn-badge--ok'
+                    : disambigResult.recommendation === 'LIKELY_DIFFERENT'
+                      ? 'cn-badge--danger'
+                      : 'cn-badge--warn',
+                ]"
+              >
+                建议：{{ disambigResult.recommendation }}
+              </span>
+              <span class="tiny mono dim">
+                置信度 {{ (disambigResult.confidence * 100).toFixed(0) }}% · 模型 {{ disambigResult.model }}
+              </span>
+              <span class="cn-badge cn-badge--warn">advisoryOnly={{ disambigResult.advisoryOnly }}</span>
+            </div>
+            <p class="small" style="margin: 8px 0">{{ disambigResult.reasoning }}</p>
+            <div v-if="disambigResult.matchedSignals.length" class="tiny">
+              <strong>一致信号：</strong>{{ disambigResult.matchedSignals.join('；') }}
+            </div>
+            <div v-if="disambigResult.conflictSignals.length" class="tiny" style="margin-top: 4px">
+              <strong>冲突信号：</strong>{{ disambigResult.conflictSignals.join('；') }}
+            </div>
+            <div class="tiny faint" style="margin-top: 6px">{{ disambigResult.disclaimer }}</div>
+          </div>
         </div>
       </div>
     </div>

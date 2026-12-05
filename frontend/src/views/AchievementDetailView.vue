@@ -11,24 +11,173 @@
  * 只会让页面把「有 3 条合格参与关系」显示成「暂无合格参与关系记录」——把有说成没有，
  * 比报错更难发现，因此这里逐字对齐并在下面每次用到时都写了来源字段。
  */
-import { computed, onMounted, ref } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
-import { publicApi } from '@/api'
+import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  publicApi,
+  queryApi,
+  type KuzuCitationGraph,
+  type KuzuWorkDetail,
+  type RelatedAchievementsView,
+} from '@/api'
 import type { CitationNetworkView, PublicAchievementDetail } from '@/api/types'
-import type { RelatedAchievementsView } from '@/api'
 import { describeError, useAsync } from '@/composables/useAsync'
 import { downloadHref, warningTone } from '@/composables/citationView'
 import { useCitation } from '@/composables/useCitation'
+import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import AuthorList, { type AuthorItem } from '@/components/AuthorList.vue'
+import CitationCopyModal from '@/components/CitationCopyModal.vue'
 import CitationNetworkPanel from '@/components/CitationNetworkPanel.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
 
 const route = useRoute()
+const router = useRouter()
+const scope = useScopeStore()
 const id = computed(() => String(route.params.id ?? ''))
+
+const isIndexedRoute = computed(
+  () =>
+    route.query.source === 'indexed' ||
+    /^(OPENALEX|DBLP|ARXIV|S2):/i.test(id.value),
+)
+
+// ---------------------------------------------------------------------------
+// 统一展示页：500 万 Kùzu 索引论文模式（全宽独立展示页，无侧边栏）
+// ---------------------------------------------------------------------------
+const indexedMode = ref(false)
+const indexedLoading = ref(false)
+const indexedError = ref('')
+const indexedErrorCode = ref('')
+const indexedWork = ref<KuzuWorkDetail | null>(null)
+const indexedCitations = ref<KuzuCitationGraph | null>(null)
+const indexedElapsedMs = ref<number | null>(null)
+const citDirection = ref<'BOTH' | 'OUTGOING' | 'INCOMING'>('BOTH')
+const citHops = ref(2)
+const citTopK = ref(10)
+const citeModalOpen = ref(false)
+const idCopied = ref(false)
+
+function deriveSourceLink(workId: string, name?: string | null, url?: string | null) {
+  if (url) return { name: name || '来源原文', url }
+  const sep = workId.indexOf(':')
+  if (sep <= 0) return null
+  const prefix = workId.slice(0, sep).toUpperCase()
+  const suffix = workId.slice(sep + 1).trim()
+  if (!suffix) return null
+  if (prefix === 'OPENALEX') return { name: 'OpenAlex', url: `https://openalex.org/${suffix}` }
+  if (prefix === 'DOI') return { name: 'DOI', url: `https://doi.org/${suffix}` }
+  if (prefix === 'ARXIV') return { name: 'arXiv', url: `https://arxiv.org/abs/${suffix}` }
+  if (prefix === 'DBLP') return { name: 'DBLP', url: `https://dblp.org/rec/${suffix}` }
+  return null
+}
+
+function scholarFallbackUrl(title: string): string {
+  return `https://scholar.google.com/scholar?q=${encodeURIComponent(`"${title}"`)}`
+}
+
+async function loadIndexedPaper() {
+  indexedMode.value = true
+  indexedLoading.value = true
+  indexedError.value = ''
+  indexedErrorCode.value = ''
+  const t0 = performance.now()
+  try {
+    const [workRes, citRes] = await Promise.allSettled([
+      queryApi.indexedWork(id.value, scope.nature),
+      queryApi.indexedCitations(id.value, {
+        direction: citDirection.value,
+        hops: citHops.value,
+        topK: citTopK.value,
+        dataNature: scope.nature,
+      }),
+    ])
+    if (workRes.status === 'fulfilled') {
+      indexedWork.value = workRes.value
+    } else {
+      indexedWork.value = null
+      const desc = describeError(workRes.reason)
+      indexedError.value = desc.message
+      indexedErrorCode.value = desc.code
+    }
+    indexedCitations.value = citRes.status === 'fulfilled' ? citRes.value : null
+    indexedElapsedMs.value = Math.round(performance.now() - t0)
+  } finally {
+    indexedLoading.value = false
+  }
+}
+
+async function reloadIndexedCitations() {
+  if (!indexedWork.value) return
+  try {
+    indexedCitations.value = await queryApi.indexedCitations(indexedWork.value.id, {
+      direction: citDirection.value,
+      hops: citHops.value,
+      topK: citTopK.value,
+      dataNature: scope.nature,
+    })
+  } catch {
+    indexedCitations.value = null
+  }
+}
+
+const indexedSource = computed(() =>
+  indexedWork.value
+    ? deriveSourceLink(indexedWork.value.id, indexedWork.value.sourceName, indexedWork.value.sourceUrl)
+    : null,
+)
+
+const indexedAuthorItems = computed<AuthorItem[]>(() =>
+  (indexedWork.value?.authors ?? []).map((aid) => ({
+    id: aid,
+    label: aid,
+    to: `/indexed?tab=path&from=${encodeURIComponent(aid)}`,
+  })),
+)
+
+const indexedRootCitNode = computed(
+  () => indexedCitations.value?.nodes.find((n) => n.id === indexedCitations.value?.rootId) ?? null,
+)
+
+const indexedNeighborCitNodes = computed(() =>
+  (indexedCitations.value?.nodes ?? []).filter((n) => n.id !== indexedCitations.value?.rootId),
+)
+
+const indexedYear = computed(
+  () => indexedWork.value?.publicationYear ?? indexedRootCitNode.value?.publicationYear ?? null,
+)
+
+const indexedCitedCount = computed(
+  () => indexedWork.value?.inSiteCitedCount ?? indexedRootCitNode.value?.inSiteCitedCount ?? null,
+)
+
+async function copyPaperId(value: string) {
+  try {
+    await navigator.clipboard.writeText(value)
+    idCopied.value = true
+    window.setTimeout(() => {
+      idCopied.value = false
+    }, 1800)
+  } catch {
+    idCopied.value = false
+  }
+}
+
+function goBack() {
+  if (window.history.length > 1) {
+    router.back()
+  } else {
+    router.push(indexedMode.value ? '/indexed' : '/search')
+  }
+}
 
 const detail = useAsync<PublicAchievementDetail & Record<string, unknown>>(() =>
   publicApi.achievement(id.value),
 )
+const fullTextHref = computed(() => {
+  const item = detail.data.value
+  return item?.fullTextAvailable ? publicApi.fullTextHref(item.id) : null
+})
 
 /**
  * 相关成果：与详情并行取，失败只影响这一块。
@@ -232,6 +381,20 @@ const hasInferredTopic = computed(() =>
   (detail.data.value?.topics ?? []).some((topic) => topic.assignmentKind === 'INFERRED'),
 )
 
+const qualifiedAuthorItems = computed<AuthorItem[]>(() =>
+  qualifiedContributors.value.map((row) => ({
+    id: row.scholarId,
+    label: row.displayName || `（身份未确认 ${row.scholarId}）`,
+    secondary: row.organizationName ?? undefined,
+    to: `/scholars/${row.scholarId}`,
+  })),
+)
+
+const contributorsExpanded = ref(false)
+const visibleContributors = computed(() =>
+  contributorsExpanded.value ? contributors.value : contributors.value.slice(0, 15),
+)
+
 /** 关系状态是不是「可作为确定合作展示」。判据与后端 qualifiedForGraph 一致。 */
 function isQualified(row: ContributorView): boolean {
   return row.qualified === true || row.relationState === 'AUTO' || row.relationState === 'SELF_CONFIRMED'
@@ -253,16 +416,6 @@ const qualifiedContributors = computed(() => contributors.value.filter(isQualifi
  * 与该项成果无关，而事实是「有关系、但尚未确认」。因此单独计数并注明。
  */
 const unqualifiedContributors = computed(() => contributors.value.filter((row) => !isQualified(row)))
-
-/**
- * 作者行。
- *
- * 只列关系合格的参与，按署名序排列。姓名缺失时用标识占位而不是省略——这是为了让
- * 「这位作者的身份还没确认」这件事可见，而不是让人数凭空少一位。
- */
-const authorLine = computed(() =>
-  qualifiedContributors.value.map((row) => row.displayName || `（身份未确认 ${row.scholarId}）`),
-)
 
 /** 角色的中文说明。只给代号，读者读不出 AUTHOR 与其它角色的区别。 */
 const ROLE_LABELS: Record<string, string> = {
@@ -383,20 +536,362 @@ async function submitCorrection() {
   }
 }
 
-onMounted(() => {
-  detail.run()
-  // 引用网络的读取与详情并行：它失败时只是这一块不显示，不影响页面其它内容，
-  // 因此这里不 await、也不把它的错误抬到整页的错误横幅上。
+const primaryExternalSource = computed(
+  () => sources.value.find((s) => s.externalUrl && s.externalUrl.startsWith('http')) ?? null,
+)
+
+const doiUrl = computed(() => {
+  const raw = paper.value?.doi?.trim()
+  if (!raw) return null
+  return raw.startsWith('http') ? raw : `https://doi.org/${raw}`
+})
+
+async function loadPage() {
+  if (isIndexedRoute.value) {
+    await loadIndexedPaper()
+    return
+  }
+  indexedMode.value = false
+  await detail.run()
+  // 若 Core PG 返回 404，尝试作为 500 万 Kùzu 索引论文兜底加载
+  if (!detail.data.value && detail.errorCode.value === 'NOT_FOUND') {
+    await loadIndexedPaper()
+    return
+  }
   void network.run()
   void related.run()
   void citation.load()
   void loadCorrectionFields()
+}
+
+onMounted(() => {
+  void loadPage()
 })
+
+watch(
+  () => scope.nature,
+  () => {
+    if (indexedMode.value) void loadIndexedPaper()
+  },
+)
 </script>
 
 <template>
   <div>
+    <!-- 顶部统一返回面包屑 -->
+    <div class="cn-breadcrumb">
+      <button type="button" class="cn-btn-tonal small" @click="goBack">← 返回上一页</button>
+      <span class="faint">/</span>
+      <RouterLink :to="indexedMode ? '/indexed' : '/search'" class="small">
+        {{ indexedMode ? '500 万索引库' : '四类成果检索' }}
+      </RouterLink>
+      <span class="faint">/</span>
+      <span class="tiny mono dim">{{ id }}</span>
+    </div>
+
+    <!-- 分支 A：500 万 Kùzu 论文统一全宽展示页 -->
+    <template v-if="indexedMode">
+      <AsyncBlock
+        :loading="indexedLoading"
+        :error="indexedError"
+        :error-code="indexedErrorCode"
+        :empty="!indexedLoading && !indexedError && !indexedWork"
+        empty-text="未在 500 万 Kùzu 索引中找到该论文，请核对成果 ID 或数据口径。"
+      >
+        <template v-if="indexedWork">
+          <h1 class="cn-detail-title" data-testid="unified-paper-title">
+            {{ indexedWork.title }}
+          </h1>
+
+          <div v-if="indexedAuthorItems.length" style="margin-bottom: 10px">
+            <AuthorList
+              :authors="indexedAuthorItems"
+              :total-count="indexedWork.authorCount"
+              :truncated="indexedWork.authorsTruncated"
+              :default-visible="12"
+            />
+          </div>
+          <div v-else class="small faint" style="margin-bottom: 10px">
+            来源未提供规范作者列表。
+          </div>
+
+          <div class="result-meta" style="margin-bottom: 14px">
+            <NatureBadge :nature="indexedWork.dataNature as 'REAL' | 'SIMULATED' | 'MIXED' | 'ALL'" />
+            <span class="cn-badge">{{ indexedWork.type }}</span>
+            <span v-if="indexedYear" class="cn-badge mono">{{ indexedYear }} 年</span>
+            <span v-if="indexedCitedCount !== null" class="cn-badge cn-badge--accent mono">
+              站内被引 {{ indexedCitedCount }}
+            </span>
+            <span
+              v-if="indexedWork.inSiteReferenceCount !== null && indexedWork.inSiteReferenceCount !== undefined"
+              class="cn-badge mono"
+            >
+              站内参考 {{ indexedWork.inSiteReferenceCount }}
+            </span>
+            <span class="tiny faint mono">
+              标识 {{ indexedWork.id }} · 修订 r{{ indexedWork.publishedRevision }}
+              <template v-if="indexedElapsedMs !== null"> · {{ indexedElapsedMs }} ms</template>
+            </span>
+          </div>
+
+          <!-- 原文与引用直达操作条 -->
+          <div class="cn-paper-action-bar" data-testid="paper-links-bar">
+            <a
+              v-if="indexedWork.fullTextUrl"
+              class="cn-btn-primary"
+              :href="indexedWork.fullTextUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              阅读开放全文 ↗
+            </a>
+            <a
+              v-if="indexedSource"
+              :class="indexedWork.fullTextUrl ? 'cn-btn-outline' : 'cn-btn-primary'"
+              :href="indexedSource.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="source-paper-link"
+            >
+              访问 {{ indexedSource.name }} 原文页 ↗
+            </a>
+            <a
+              class="cn-btn-tonal"
+              :href="scholarFallbackUrl(indexedWork.title)"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google Scholar 查找原文 ↗
+            </a>
+            <button
+              type="button"
+              class="cn-btn-outline"
+              data-testid="open-citation-modal-btn"
+              @click="citeModalOpen = true"
+            >
+              一键引用导出（BibTeX / APA）
+            </button>
+            <button type="button" class="cn-btn-tonal" @click="copyPaperId(indexedWork.id)">
+              {{ idCopied ? '已复制 ID ✓' : '复制 ID' }}
+            </button>
+          </div>
+
+          <!-- 摘要全宽面板 -->
+          <div class="cn-panel">
+            <div class="panel-head">
+              <h2>摘要</h2>
+              <span class="tiny faint">Kùzu 500 万只读快照元数据</span>
+            </div>
+            <div class="panel-body">
+              <p v-if="indexedWork.abstractText" class="cn-abstract-text" data-testid="paper-abstract">
+                {{ indexedWork.abstractText }}
+              </p>
+              <p v-else class="small faint" style="margin: 0">
+                该记录在开放元数据集中未提供摘要正文；可点击上方
+                <a
+                  v-if="indexedSource"
+                  :href="indexedSource.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ indexedSource.name }} 原文页 ↗
+                </a>
+                查看出版商摘要与全文下载入口。
+              </p>
+            </div>
+          </div>
+
+          <!-- 成果来源与主题机构双栏信息 -->
+          <div class="grid cols-2">
+            <div class="cn-panel">
+              <div class="panel-head"><h2>原文链接与元数据</h2></div>
+              <div class="panel-body">
+                <dl class="dl">
+                  <dt>成果标识</dt>
+                  <dd class="mono">{{ indexedWork.id }}</dd>
+                  <dt>开放全文</dt>
+                  <dd>
+                    <a
+                      v-if="indexedWork.fullTextUrl"
+                      :href="indexedWork.fullTextUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="mono"
+                    >
+                      {{ indexedWork.fullTextUrl }} ↗
+                    </a>
+                    <span v-else class="faint">
+                      来源未提供带开放许可的直链 PDF（请通过权威来源页查看出版商原文）
+                    </span>
+                  </dd>
+                  <dt>权威来源页</dt>
+                  <dd>
+                    <a
+                      v-if="indexedSource"
+                      :href="indexedSource.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="mono"
+                    >
+                      {{ indexedSource.url }} ↗
+                    </a>
+                    <span v-else class="faint">未提供外部来源链接</span>
+                  </dd>
+                  <dt>发表年份</dt>
+                  <dd>{{ indexedYear ? `${indexedYear} 年` : '来源未提供' }}</dd>
+                  <dt>站内引用</dt>
+                  <dd class="mono">
+                    被引 {{ indexedCitedCount ?? 0 }} · 参考 {{ indexedWork.inSiteReferenceCount ?? 0 }}
+                  </dd>
+                  <dt>署名学者</dt>
+                  <dd>
+                    {{ indexedWork.authorCount ?? indexedAuthorItems.length }} 位（点击上方学者 ID 可直接查询 500 万最短合作路径）
+                  </dd>
+                </dl>
+              </div>
+            </div>
+
+            <div class="cn-panel">
+              <div class="panel-head">
+                <h2>主题与关联机构</h2>
+                <span class="tiny faint">点击标签返回 500 万库按该条件筛选</span>
+              </div>
+              <div class="panel-body">
+                <div style="margin-bottom: 12px">
+                  <div class="tiny dim" style="font-weight: 600; margin-bottom: 6px">研究主题</div>
+                  <div v-if="indexedWork.topics?.length" class="cn-tag-group">
+                    <RouterLink
+                      v-for="t in indexedWork.topics"
+                      :key="'t:' + t"
+                      class="cn-pill"
+                      :to="{ path: '/indexed', query: { q: t, topic: t } }"
+                    >
+                      {{ t }}
+                    </RouterLink>
+                  </div>
+                  <div v-else class="tiny faint">来源未提供主题标签</div>
+                </div>
+
+                <div>
+                  <div class="tiny dim" style="font-weight: 600; margin-bottom: 6px">关联机构</div>
+                  <div v-if="indexedWork.organizations?.length" class="cn-tag-group">
+                    <RouterLink
+                      v-for="org in indexedWork.organizations"
+                      :key="'o:' + org"
+                      class="cn-pill subtle"
+                      :to="{ path: '/indexed', query: { q: indexedWork.title.split(' ').slice(0, 3).join(' '), organization: org } }"
+                    >
+                      {{ org }}
+                    </RouterLink>
+                  </div>
+                  <div v-else class="tiny faint">来源未提供机构信息</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 全宽交互式多跳引文网络 -->
+          <div class="cn-panel">
+            <div class="panel-head">
+              <h2>多跳引文网络（Top-K）</h2>
+              <div class="cn-cit-controls">
+                <select v-model="citDirection" aria-label="引用方向" @change="reloadIndexedCitations">
+                  <option value="BOTH">双向引用（BOTH）</option>
+                  <option value="INCOMING">施引论文（INCOMING）</option>
+                  <option value="OUTGOING">参考文献（OUTGOING）</option>
+                </select>
+                <select v-model.number="citHops" aria-label="跳数" @change="reloadIndexedCitations">
+                  <option :value="1">1 跳</option>
+                  <option :value="2">2 跳</option>
+                  <option :value="3">3 跳</option>
+                </select>
+                <select v-model.number="citTopK" aria-label="每跳上限" @change="reloadIndexedCitations">
+                  <option :value="5">每跳 Top 5</option>
+                  <option :value="10">每跳 Top 10</option>
+                  <option :value="20">每跳 Top 20</option>
+                </select>
+              </div>
+            </div>
+            <div class="panel-body">
+              <template v-if="indexedCitations">
+                <div class="tiny dim" style="margin-bottom: 10px">
+                  展开 <strong>{{ indexedCitations.nodes.length }}</strong> 篇论文、
+                  <strong>{{ indexedCitations.edges.length }}</strong> 条站内有向引用边
+                  <span v-if="indexedCitations.truncated">（按每跳 Top-{{ indexedCitations.topK }} 截断防止超级节点爆炸）</span>
+                </div>
+
+                <div v-if="indexedNeighborCitNodes.length === 0" class="empty">
+                  该论文在当前 500 万闭环子集内暂无站内多跳引文邻居。可查看高引示例
+                  <RouterLink :to="{ name: 'achievement', params: { id: 'OPENALEX:W2013873031' }, query: { source: 'indexed' } }">
+                    OPENALEX:W2013873031
+                  </RouterLink>
+                  。
+                </div>
+
+                <div v-else class="scroll-x">
+                  <table class="data">
+                    <thead>
+                      <tr>
+                        <th>跳数</th>
+                        <th>关联论文标题</th>
+                        <th class="num">年份</th>
+                        <th class="num">站内被引</th>
+                        <th>原文链接</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="node in indexedNeighborCitNodes" :key="node.id">
+                        <td class="mono nowrap">Hop {{ node.hop }}</td>
+                        <td>
+                          <RouterLink
+                            :to="{ name: 'achievement', params: { id: node.id }, query: { source: 'indexed' } }"
+                            class="cn-paper-title-link small"
+                          >
+                            {{ node.title }}
+                          </RouterLink>
+                          <div class="tiny mono faint">{{ node.id }}</div>
+                        </td>
+                        <td class="num mono">{{ node.publicationYear ?? '—' }}</td>
+                        <td class="num mono">{{ node.inSiteCitedCount }}</td>
+                        <td class="nowrap">
+                          <a
+                            v-if="deriveSourceLink(node.id)"
+                            :href="deriveSourceLink(node.id)!.url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="tiny"
+                          >
+                            {{ deriveSourceLink(node.id)!.name }} ↗
+                          </a>
+                          <span v-else class="tiny faint">—</span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </template>
+              <div v-else class="tiny faint">引文网络暂未返回，可调整参数重试。</div>
+            </div>
+          </div>
+
+          <CitationCopyModal
+            :open="citeModalOpen"
+            :paper="{
+              id: indexedWork.id,
+              title: indexedWork.title,
+              authors: indexedWork.authors,
+              publicationYear: indexedYear,
+              fullTextUrl: indexedWork.fullTextUrl || indexedSource?.url || null,
+            }"
+            @close="citeModalOpen = false"
+          />
+        </template>
+      </AsyncBlock>
+    </template>
+
+    <!-- 分支 B：Core PG 四类权威成果统一展示页 -->
     <AsyncBlock
+      v-else
       :loading="detail.loading.value"
       :error="detail.error.value"
       :error-code="detail.errorCode.value"
@@ -451,12 +946,12 @@ onMounted(() => {
           </details>
         </div>
 
-        <h1 style="margin-bottom: 8px; font-size: 26px; line-height: 1.35">
+        <h1 class="cn-detail-title">
           {{ detail.data.value.title }}
         </h1>
 
-        <div v-if="authorLine.length" class="result-authors" style="font-size: 13.5px">
-          {{ authorLine.join('、') }}
+        <div v-if="qualifiedAuthorItems.length" style="margin-bottom: 8px">
+          <AuthorList :authors="qualifiedAuthorItems" :default-visible="12" />
         </div>
         <div v-else class="small faint" style="margin-top: 2px">
           署名信息待核验：本成果尚无关系合格的参与记录，因此不列出作者。
@@ -475,12 +970,51 @@ onMounted(() => {
           <template v-else>年份未知（来源未提供）</template>
         </div>
 
-        <div class="result-meta" style="margin-bottom: 16px">
+        <div class="result-meta" style="margin-bottom: 14px">
           <NatureBadge :nature="detail.data.value.dataNature" />
           <span class="badge neutral">{{ typeLabel }}</span>
           <span class="badge ok">{{ detail.data.value.effectiveStatus }}</span>
           <span class="badge ok">{{ detail.data.value.visibility }}</span>
           <span class="tiny faint mono">标识 {{ detail.data.value.id }} · 版本 v{{ detail.data.value.version }}</span>
+        </div>
+
+        <!-- 统一原文直达操作条 -->
+        <div class="cn-paper-action-bar">
+          <a
+            v-if="fullTextHref"
+            class="cn-btn-primary"
+            :href="fullTextHref"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            阅读开放全文 ↗
+          </a>
+          <a
+            v-if="doiUrl"
+            :class="fullTextHref ? 'cn-btn-outline' : 'cn-btn-primary'"
+            :href="doiUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            DOI 原文 ↗
+          </a>
+          <a
+            v-if="primaryExternalSource?.externalUrl"
+            :class="fullTextHref || doiUrl ? 'cn-btn-outline' : 'cn-btn-primary'"
+            :href="primaryExternalSource.externalUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            访问 {{ primaryExternalSource.displayName || primaryExternalSource.sourceCode }} 原文页 ↗
+          </a>
+          <a
+            class="cn-btn-tonal"
+            :href="scholarFallbackUrl(detail.data.value.title)"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Google Scholar 查找原文 ↗
+          </a>
         </div>
 
         <div class="grid cols-2">
@@ -491,6 +1025,10 @@ onMounted(() => {
                 <dt>标识</dt>
                 <dd class="mono">{{ detail.data.value.id }}</dd>
                 <template v-if="paper">
+                  <template v-if="fullTextHref">
+                    <dt>开放全文</dt>
+                    <dd><a :href="fullTextHref" target="_blank" rel="noopener noreferrer">前往来源站点</a></dd>
+                  </template>
                   <dt>DOI</dt>
                   <dd>
                     <span v-if="paper.doi" class="mono">{{ paper.doi }}</span>
@@ -623,7 +1161,7 @@ onMounted(() => {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="row in contributors" :key="row.scholarId + String(row.authorOrder)">
+                    <tr v-for="row in visibleContributors" :key="row.scholarId + String(row.authorOrder)">
                       <td class="num">{{ row.authorOrder ?? '—' }}</td>
                       <td>
                         <RouterLink :to="`/scholars/${row.scholarId}`">
@@ -645,6 +1183,20 @@ onMounted(() => {
                     </tr>
                   </tbody>
                 </table>
+              </div>
+              <div v-if="contributors.length > 15" style="margin-top: 10px">
+                <button
+                  type="button"
+                  class="cn-btn-tonal small"
+                  :aria-expanded="contributorsExpanded"
+                  @click="contributorsExpanded = !contributorsExpanded"
+                >
+                  {{
+                    contributorsExpanded
+                      ? '收起参与关系表（仅看前 15 条）'
+                      : `展开全部 ${contributors.length} 条参与关系（+${contributors.length - 15}）`
+                  }}
+                </button>
               </div>
               <p v-if="unqualifiedContributors.length" class="tiny dim" style="margin: 10px 0 0">
                 上表中<span class="badge warn">待核验 / 存在争议 / 已排除</span>的行仅作留存展示，
