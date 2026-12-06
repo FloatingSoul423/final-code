@@ -1,0 +1,100 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #F4F8FC
+skinparam classBorderColor #395A78
+skinparam ArrowColor #5A6C7D
+skinparam noteBackgroundColor #FFF8DE
+skinparam noteBorderColor #B49A52
+skinparam nodesep 35
+skinparam ranksep 45
+hide circle
+hide empty methods
+title 账号资料、认领与门户授权
+class "用户账号" as User {
+  账号ID : 唯一且稳定
+  个人姓名 : 必填、可重复、可修改
+  登录邮箱 : 唯一、验证后可用
+  密码凭证 : 非明文
+  账号状态 : 正常/停用
+}
+class "管理员账号" as Admin {
+  管理员ID : 唯一
+  创建来源 : 后台创建
+  操作权限 : 按授权范围
+}
+class "个人主页资料" as Profile {
+  稳定公开地址
+  头像、用户简介
+  普通资料与公开设置
+}
+class "学者档案" as Scholar {
+  学者ID、姓名
+  联系邮箱及公开设置
+  认领状态（由有效授权确定）
+}
+class "认领申请" as Claim {
+  申请ID
+  认领途径 : 证件/邮箱
+  状态 : 待提交/待审核/待补充
+  状态（续） : 通过/驳回/争议
+  提交时间、处理时间
+  审核方式 : 系统/管理员
+  决定理由、缺失项、冲突说明
+}
+class "认领证据" as Evidence {
+  证据ID
+  类别 : 身份证件/学术邮箱/官网邮箱
+  核验邮箱、目标身份的来源依据
+  验证结果及时间
+  证件临时材料引用 : 结束后清除
+  核验摘要 : 不含完整证件号
+  可见范围 : 本人及有权审核者
+}
+class "门户授权" as Auth {
+  授权ID
+  授权范围 : 目标档案维护
+  生效时间
+  状态 : 有效/已撤销
+  撤销时间、撤销理由
+}
+
+User "1" -- "1" Profile : 所有
+User "1" -- "0..*" Claim : 提出
+Claim "0..*" -- "1" Scholar : 已收录目标
+Claim "1" -- "0..*" Evidence : 核验依据
+Claim "1" -- "0..1" Auth : 通过后授予
+User "1" -- "0..*" Auth : 被授权账号
+Scholar "1" -- "0..*" Auth : 目标档案
+Admin "0..1" -- "0..*" Claim : 审核人
+Admin "0..1" -- "0..*" Auth : 撤销决定人
+note left of User
+邮箱验证码通过才注册；未通过不留注册资料。
+邮箱+密码登录；换邮箱须唯一且重新验证。
+停用保留邮箱占用，已有登录立即失效。
+管理员独立创建，不由普通用户提升。
+end note
+note left of Profile
+一用户一个主页，认领后整合学者资料，不复制成果。
+个人姓名与学术署名分别显示；简介优先用本人填写值。
+公开资料可浏览，登录凭证及证件不得公开。
+end note
+note right of Claim
+草稿仅本人可见；同人同目标进行中申请不重复创建。
+补证后回待审核；冲突进入争议，原授权不自动撤销。
+end note
+note right of Evidence
+证件人工审核；邮箱有可靠目标对应依据且验证码通过，
+无有效授权冲突或未决争议时自动批准。
+证件通过/驳回后删除原件，留必要审核摘要；
+待补充、争议仍为处理中。仅填邮箱可推荐候选，不等于核验。
+end note
+note bottom of Auth
+端点数量包含历史；当前有效授权严格一对一且限本人。
+撤销立即失去管理权，保留账号和学者档案。
+认领不自动确认全部成果，成果归属须另行核验。
+end note
+@enduml

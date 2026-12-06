@@ -1,0 +1,108 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #F4F8FC
+skinparam classBorderColor #395A78
+skinparam ArrowColor #5A6C7D
+skinparam noteBackgroundColor #FFF8DE
+skinparam noteBorderColor #B49A52
+skinparam nodesep 35
+skinparam ranksep 45
+hide circle
+hide empty methods
+title 成果来源、采集与数据核验
+class "获准数据来源" as SourceDef {
+  来源ID、名称、原站地址
+  许可及允许范围
+  启用状态
+}
+class "来源记录" as Source {
+  记录ID、来源记录标识
+  来源原值、原站/PDF链接
+  来源更新时间（如有）
+  采集时间、许可范围
+  真实/模拟/混合标记
+}
+class "采集任务" as Task {
+  任务ID、计划范围
+  状态 : 待执行/运行中/成功
+  状态（续） : 失败/已停止/重试
+  开始/结束时间、处理结果计数
+  失败/停止原因、待核验数量
+}
+abstract class "学术成果" as Work {
+  成果ID、名称、公开展示状态
+}
+class "成果更新记录" as Update {
+  记录ID、变更类别
+  变更时间、前后差异摘要
+  来源依据、是否存在冲突
+}
+class "数据核验事项" as Review {
+  事项ID、类型 : 去重/身份/纠错等
+  候选对象或来源记录依据
+  差异/冲突说明
+  状态、核验结论、理由、时间
+  展示字段取值决定
+}
+class "管理员账号" as Admin {
+  管理员ID
+}
+class "用户账号" as User {
+  账号ID
+}
+class "成果参与记录" as Participation {
+  原始署名、角色、邮箱、单位
+  匹配依据、关系状态
+}
+class "学者档案" as Scholar {
+  学者ID、姓名
+}
+
+SourceDef "1" -- "0..*" Source : 提供
+SourceDef "1" -- "0..*" Task : 本来源计划任务
+Task "0..*" -- "0..*" Source : 本次采集/观察
+Work "0..1" -- "0..*" Source : 治理后归属
+Work "1" -- "0..*" Update : 更新历史
+Source "0..*" -- "0..*" Update : 变更依据
+Review "0..*" -- "0..*" Work : 候选/受影响成果
+Review "0..*" -- "0..*" Source : 原始依据
+Admin "0..1" -- "0..*" Review : 核验人
+User "0..1" -- "0..*" Review : 纠错申请人
+Review "0..*" -- "0..*" Participation : 身份/归属核验
+Scholar "0..1" -- "0..*" Participation : 可暂未匹配
+Work "1" -- "0..*" Participation : 成果署名
+note left of Source
+来源原值和许可留存；成果合并不删除各来源。
+未完成治理时可尚无成果归属，不强制建错误实体。
+来源记录与观察时间分开识别，不把来源数量算成果数量。
+end note
+note right of Review
+论文全匹配自动合并：题目、摘要、各角色作者人员和人数相同；
+比较时忽略排列顺序，原始顺序仍留存。
+大部分相同或缺失/冲突时人工审核，不编造相似度阈值。
+专利按所属体系+专利号，项目按编号体系+项目编号去重。
+获奖按奖项、年度/届次、颁奖方、等级及获奖主体核对；疑点转人工。
+合并只形成一项成果，差异展示值由管理员选择，原值仍保留。
+end note
+note bottom of Update
+来源有更新时同步；正式发布来源优先，冲突转核验。
+已核验人工值不被自动覆盖，来源新值仍记录，差异提交核验。
+证件原件不属于永久留存的来源资料或审计内容。
+end note
+note bottom of Task
+成功只表示计划输入均有结果或可追踪异常，不等于治理完成。
+只记录业务范围、结果、状态、原因，不设计适配器、队列、检查点。
+end note
+note bottom of Participation
+采集先保留原署名及邮箱与作者的对应依据。
+可靠来源明确对应个人的同一邮箱且唯一匹配时，自动关联学者；
+个人身份明确且无现有匹配或冲突时，可形成未认领学者档案。
+共享邮箱、仅通讯邮箱却未指向该作者、重复匹配或信息冲突，
+保留未匹配署名并建立身份核验事项，不强制建档或合并。
+学者身份整理不依赖账号认领；认领另须验证邮箱控制权。
+end note
+@enduml

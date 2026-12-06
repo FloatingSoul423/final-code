@@ -1,0 +1,204 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #F4F8FC
+skinparam classBorderColor #395A78
+skinparam ArrowColor #5A6C7D
+skinparam noteBackgroundColor #FFF8DE
+skinparam noteBorderColor #B49A52
+skinparam packageStyle rectangle
+skinparam nodesep 35
+skinparam ranksep 55
+hide circle
+hide empty methods
+top to bottom direction
+title 核心业务类图（业务字段完整展示）
+package "账号、认领与授权" #F6F8FC {
+  class "用户账号" as User {
+    账号ID : 唯一且稳定
+    个人姓名 : 必填、可重复、可修改
+    登录邮箱 : 唯一、验证后可用
+    密码凭证 : 非明文
+    账号状态 : 正常/停用
+  }
+  class "个人主页资料" as Profile {
+    稳定公开地址
+    头像
+    用户简介
+    未认领时填写的当前单位资料
+    个人资料公开设置
+  }
+  class "管理员账号" as Admin {
+    管理员ID : 唯一
+    创建来源 : 后台创建
+    操作权限 : 按授权范围
+  }
+  class "认领申请" as Claim {
+    申请ID
+    认领途径 : 证件/邮箱
+    申请状态 : 待提交/待审核/待补充
+    申请状态（续） : 通过/驳回/争议
+    提交时间、处理时间
+    审核方式 : 系统/管理员
+    决定理由、缺失项、冲突说明
+  }
+  class "认领证据" as Evidence {
+    证据ID
+    类别 : 身份证件/学术邮箱/官网邮箱
+    核验邮箱
+    目标身份的来源依据
+    验证结果、验证时间
+    证件临时材料引用 : 审核终结清除
+    核验摘要 : 不含完整证件号码
+    可见范围 : 本人及有权审核者
+  }
+  class "门户授权" as Auth {
+    授权ID
+    授权范围 : 目标档案维护
+    授权状态 : 有效/已撤销
+    生效时间
+    撤销时间、撤销理由
+  }
+}
+package "学者、机构与领域" #F1F8F4 {
+  class "学者档案" as Scholar {
+    学者ID : 唯一且稳定
+    中文名、英文名、其他署名
+    主要展示名
+    采集简介
+    采集联系邮箱及来源
+    邮箱个人对应依据
+    邮箱性质 : 个人/共享/未明确
+    本人联系邮箱、邮箱公开设置
+    外部身份标识及来源 : 已有时
+    公开状态 : 公开/隐藏
+    认领状态 : 由当前有效授权确定
+  }
+  class "学者任职记录" as Affiliation {
+    任职起止时间 : 已知时
+    是否当前任职
+    是否主机构
+    信息来源
+  }
+  class "机构" as Org {
+    机构ID
+    规范名称
+    别名及来源
+    机构类别 : 来源已知时
+  }
+  class "学术领域" as Field {
+    领域ID
+    规范名称
+  }
+}
+package "成果与来源" #FAF6EE {
+  abstract class "学术成果" as Work {
+    成果ID : 唯一且稳定
+    成果名称
+    公开展示状态 : 公开/隐藏/待核验
+    数据性质 : 真实/模拟/混合
+    最近更新时间
+  }
+  class "论文" as Paper {
+    摘要
+    来源关键词
+    DOI : 来源提供时保留
+    载体名称
+    载体类别 : 期刊/会议/平台
+    发表年份、月份 : 按来源精度
+    撤稿标记、撤稿依据
+    原文PDF链接 : 可缺失
+  }
+  class "专利" as Patent {
+    专利类型
+    国家/地区或受理机构
+    专利号、申请号
+    公开/授权公告号
+    申请日、公开日、授权日
+    摘要/简要说明
+    专利分类号
+    法律状态、状态依据及更新时间
+    原文详情/PDF链接
+  }
+  class "科研项目" as Project {
+    项目编号、编号所属体系
+    统一项目类别、来源原始类别
+    立项信息、起止时间
+    项目状态 : 在研/完成/暂停/终止等来源事实
+    项目简介
+    经费金额、币种、金额口径
+    原站链接
+  }
+  class "获奖" as Award {
+    奖项名称 : 对应父类成果名称
+    获奖年度
+    奖项类别及等级
+    获奖主体类别 : 个人/团队
+    获奖项目/成果名称
+    撤销标记、撤销依据
+    原站链接
+  }
+  class "成果参与记录" as Participation {
+    原始姓名/团队名
+    主体类别 : 个人/团队
+    角色集合 : 按成果类型适用
+    原始名单顺序 : 展示顺序
+    贡献排名口径 : 区分/不分/来源未说明
+    共同贡献标记 : 按来源记录
+    署名单位原值、参与者邮箱
+    身份匹配结果、匹配依据
+    关系状态 : 自动关联/本人确认
+    关系状态（续） : 待核验/争议/已排除
+    确认/排除记录及时间
+  }
+  class "成果相关主体" as Party {
+    主体名称
+    主体类别 : 个人/机构/团队
+    关系角色 : 按成果类型适用
+    角色原值、来源依据
+    适用时间 : 来源提供时
+  }
+  class "来源记录" as Source {
+    记录ID
+    来源记录标识
+    来源原值
+    原站/PDF链接
+    来源更新时间 : 如有
+    采集时间、许可范围
+    真实/模拟/混合标记
+  }
+}
+
+User "1" -- "1" Profile : 个人资料
+User "1" -- "0..*" Claim : 申请人
+Claim "0..*" -- "1" Scholar : 认领目标
+Claim "1" -- "0..*" Evidence : 核验依据
+Claim "1" -- "0..1" Auth : 通过后的授权
+Admin "0..1" -- "0..*" Claim : 人工审核人
+Admin "0..1" -- "0..*" Auth : 撤销决定人
+User "1" -- "0..*" Auth : 被授权账号
+Scholar "1" -- "0..*" Auth : 管理目标
+Scholar "1" -- "0..*" Affiliation : 任职记录
+Org "1" -- "0..*" Affiliation : 所属机构
+Scholar "0..*" -- "0..*" Field : 研究领域
+Work "0..*" -- "0..*" Field : 成果领域
+Paper -[hidden]right-> Patent
+Paper -[hidden]down-> Project
+Patent -[hidden]down-> Award
+Participation -[hidden]down-> Party
+Party -[hidden]down-> Source
+Work <|-- Paper
+Work <|-- Patent
+Work <|-- Project
+Work <|-- Award
+Work "1" -- "0..*" Participation : 参与署名
+Scholar "0..1" -- "0..*" Participation : 身份匹配
+Participation "0..*" -- "0..*" Org : 已识别的署名机构
+Work "1" -- "0..*" Party : 相关主体
+Party "0..*" -- "0..1" Org : 可识别的机构
+Work "0..1" -- "0..*" Source : 多来源依据
+
+@enduml

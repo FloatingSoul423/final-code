@@ -1,0 +1,24 @@
+@startuml
+title CognitaNexus 逻辑构件与接口依赖（Neo4j 三独立实例架构）
+skinparam componentStyle rectangle
+component "Nginx 统一同源接入 (:80/:8080)" as GW
+component "Ingestion 采集服务 (:8082)" as I
+component "Core 核心服务 (:8081)" as C
+component "Query 查询服务 (:8083)" as Q
+database "neo4j-ingestion (:7688)\nNeo4j 5 Community" as DI
+database "neo4j-core (:7687)\nNeo4j 5 Community" as DC
+database "neo4j-query (:7689)\nNeo4j 5 Community" as DQ
+database "Redis 会话 (:6379) + 受控材料目录" as RS
+database "Redis 缓存 (:6380)" as RK
+
+GW --> I : /ingest/api/v1
+GW --> C : /core/api/v1
+GW --> Q : /query/api/v1
+I --> C : IWorkHandoff (服务凭据 + Idempotency-Key)
+Q ..> C : IChangeFeed (低峰期按 revision 增量拉取)
+I --> DI : Bolt 独占读写
+C --> DC : Bolt 独占读写
+C --> RS : 会话与私有证件
+Q --> DQ : Bolt 独占读写
+Q ..> RK : 分类树与预计算榜单缓存
+@enduml

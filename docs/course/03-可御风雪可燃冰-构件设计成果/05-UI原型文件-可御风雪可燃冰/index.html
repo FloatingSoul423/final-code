@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CognitaNexus 学术成果分享平台 · 交互原型</title>
+<style>
+:root {
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --panel-alt: #f8f9fa;
+  --rule: #dfe2e7;
+  --rule-strong: #c6cbd3;
+  --text: #16191d;
+  --text-dim: #545c66;
+  --text-faint: #8a929c;
+  --accent: #1b4b8f;
+  --accent-dark: #143a70;
+  --accent-soft: #eef2f9;
+  --ok: #1c6b3f;
+  --ok-soft: #eaf3ee;
+  --warn: #8a5a08;
+  --warn-soft: #fbf4e6;
+  --danger: #a52019;
+  --danger-soft: #fbeceb;
+  --demo: #6b3a8f;
+  --demo-soft: #f3eef8;
+  --radius: 3px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --serif: Georgia, 'Times New Roman', 'Songti SC', 'Noto Serif SC', SimSun, serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+a { color: var(--accent); text-decoration: none; cursor: pointer; }
+a:hover { text-decoration: underline; text-underline-offset: 2px; }
+h1, h2, h3 { margin: 0 0 0.55em; line-height: 1.35; font-weight: 600; color: var(--text); }
+h1 { font-size: 22px; font-family: var(--serif); }
+h2 { font-size: 16px; }
+.topbar { background: var(--panel); border-bottom: 1px solid var(--rule); }
+.topbar-inner { max-width: 1180px; margin: 0 auto; padding: 12px 22px; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.brand { display: flex; flex-direction: column; }
+.brand b { font-family: var(--serif); font-size: 19px; color: var(--text); letter-spacing: 0.01em; }
+.brand small { font-size: 12px; color: var(--text-dim); }
+nav { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+nav a { color: var(--text-dim); padding: 4px 2px; border-bottom: 2px solid transparent; font-size: 13.5px; }
+nav a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+main { max-width: 1180px; margin: 20px auto; padding: 0 22px 40px; }
+.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 14px; }
+.grid-2 { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.meta { color: var(--text-dim); font-size: 13px; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+input, select, textarea, button { font: inherit; padding: 7px 10px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--panel); color: var(--text); }
+input[type=text] { min-width: 220px; }
+textarea { width: 100%; min-height: 76px; }
+button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; }
+button:hover { background: var(--accent-dark); }
+button.secondary { background: var(--panel-alt); color: var(--text); border-color: var(--rule-strong); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.badge { display: inline-block; padding: 1px 7px; font-size: 12px; border-radius: 2px; border: 1px solid var(--rule); background: var(--panel-alt); color: var(--text-dim); }
+.badge.real { color: var(--ok); background: var(--ok-soft); border-color: #c2decb; }
+.badge.sim { color: var(--demo); background: var(--demo-soft); border-color: #d8c6e8; }
+.badge.warn { color: var(--warn); background: var(--warn-soft); border-color: #e9d4a6; }
+.badge.err { color: var(--danger); background: var(--danger-soft); border-color: #ebc2bf; }
+.item { padding: 14px 0; border-bottom: 1px solid var(--rule); }
+.item:last-child { border-bottom: 0; }
+.item-title { font-family: var(--serif); font-size: 16.5px; font-weight: 600; color: var(--accent); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--rule); }
+th { background: var(--panel-alt); color: var(--text-dim); font-weight: 600; }
+.toast { padding: 10px 14px; border: 1px solid #c2decb; background: var(--ok-soft); color: var(--ok); margin: 10px 0; border-radius: var(--radius); }
+.toast.err { border-color: #ebc2bf; background: var(--danger-soft); color: var(--danger); }
+label { display: block; margin: 10px 0 4px; font-weight: 500; color: var(--text-dim); font-size: 13px; }
+@media (max-width: 780px) { .grid-2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <b>CognitaNexus</b>
+      <small>学术成果分享平台 · 构件交互原型（V1.0）</small>
+    </div>
+    <nav id="nav"></nav>
+  </div>
+</header>
+<main id="app"></main>
+<script>
+const navItems = {
+  search: '成果检索',
+  scholar: '学者档案',
+  achievement: '成果详情',
+  network: '合作网络',
+  claim: '认领申请',
+  ingestion: '采集任务',
+  review: '认领审核',
+  portal: '我的门户'
+};
+
+const works = [
+  { id: 'W-101', title: '基于属性图的学术合作网络最短路径查询优化', type: 'PAPER', typeLabel: '论文', year: 2026, nature: 'REAL', authors: '陈明 · 林晓 · 周航', inst: '北京航空航天大学', field: '图数据库与知识工程', doi: '10.1145/cn.2026.101' },
+  { id: 'W-102', title: '一种面向异构学术元数据的增量去重装置', type: 'PATENT', typeLabel: '专利', year: 2025, nature: 'REAL', authors: '陈明 · 王磊', inst: '北京航空航天大学', field: '数据治理', doi: 'CN202510088219.4' },
+  { id: 'W-103', title: '大规模学术知识图谱低峰增量投影关键技术研究', type: 'PROJECT', typeLabel: '科研项目', year: 2025, nature: 'SIMULATED', authors: '林晓', inst: '清华大学', field: '分布式系统', doi: 'NSFC-62502190' },
+  { id: 'W-104', title: '智能科研数据治理平台及应用', type: 'AWARD', typeLabel: '获奖', year: 2024, nature: 'REAL', authors: '陈明 · 周航', inst: '北京航空航天大学', field: '数据治理', doi: '省部级科技进步二等奖' }
+];
+
+let state = { view: 'search', q: '', type: '', page: 1, claimStatus: 'DRAFT', taskStatus: 'QUEUED', taskProgress: 0, msg: '', msgErr: false };
+
+function go(v) { state.view = v; state.msg = ''; location.hash = v; render(); }
+function setMsg(m, err=false) { state.msg = m; state.msgErr = err; render(); }
+
+function renderNav() {
+  document.getElementById('nav').innerHTML = Object.entries(navItems)
+    .map(([k, v]) => `<a class="${state.view === k ? 'active' : ''}" onclick="go('${k}')">${v}</a>`).join('');
+}
+
+function renderSearch() {
+  const filtered = works.filter(w => (!state.q || w.title.includes(state.q) || w.authors.includes(state.q)) && (!state.type || w.type === state.type));
+  const perPage = 2;
+  const maxPage = Math.max(1, Math.ceil(filtered.length / perPage));
+  if (state.page > maxPage) state.page = maxPage;
+  const slice = filtered.slice((state.page - 1) * perPage, state.page * perPage);
+  return `
+    <h1>成果检索</h1>
+    <div class="panel row">
+      <input type="text" id="qInput" value="${state.q}" placeholder="输入标题、作者或关键词...">
+      <select id="tSelect">
+        <option value="">全部成果类型</option>
+        <option value="PAPER" ${state.type==='PAPER'?'selected':''}>论文</option>
+        <option value="PATENT" ${state.type==='PATENT'?'selected':''}>专利</option>
+        <option value="PROJECT" ${state.type==='PROJECT'?'selected':''}>科研项目</option>
+        <option value="AWARD" ${state.type==='AWARD'?'selected':''}>获奖</option>
+      </select>
+      <button onclick="state.q=document.getElementById('qInput').value.trim();state.type=document.getElementById('tSelect').value;state.page=1;render()">检索</button>
+      <button class="secondary" onclick="state.q='';state.type='';state.page=1;render()">重置</button>
+      <span class="meta mono">发布版本: rel-20261121-01 · 命中 ${filtered.length} 条</span>
+    </div>
+    <div class="grid-2">
+      <aside class="panel">
+        <h2>分面过滤</h2>
+        <p class="meta">成果类型：论文(1) · 专利(1) · 项目(1) · 获奖(1)</p>
+        <p class="meta">数据性质：默认仅展示 <span class="badge real">真实</span> 与显式勾选 <span class="badge sim">模拟</span></p>
+        <p class="meta">索引底座：Neo4j 全文索引 <span class="mono">pub_work_fulltext_idx</span></p>
+      </aside>
+      <section class="panel">
+        ${slice.length ? slice.map(w => `
+          <div class="item">
+            <div class="row">
+              <span class="badge">${w.typeLabel}</span>
+              <span class="badge ${w.nature==='REAL'?'real':'sim'}">${w.nature==='REAL'?'真实':'模拟'}</span>
+              <span class="meta">${w.year} · ${w.field}</span>
+            </div>
+            <div style="margin:6px 0"><a class="item-title" onclick="go('achievement')">${w.title}</a></div>
+            <div class="meta">署名：<a onclick="go('scholar')">${w.authors}</a> ｜ 机构：${w.inst} ｜ 标识：<span class="mono">${w.doi}</span></div>
+          </div>
+        `).join('') : '<p class="meta">当前条件下无匹配成果，请调整关键词或过滤条件。</p>'}
+        <div class="row" style="margin-top:14px;justify-content:space-between">
+          <span class="meta">第 ${state.page} / ${maxPage} 页（版本化游标分页）</span>
+          <div class="row">
+            <button class="secondary" ${state.page<=1?'disabled':''} onclick="state.page--;render()">上一页</button>
+            <button class="secondary" ${state.page>=maxPage?'disabled':''} onclick="state.page++;render()">下一页</button>
+          </div>
+        </div>
+      </section>
+    </div>`;
+}
+
+function renderScholar() {
+  return `
+    <h1>陈明 · 学者档案</h1>
+    <div class="panel row" style="justify-content:space-between">
+      <div>
+        <span class="badge warn">尚未认领</span> <span class="badge real">真实</span>
+        <p class="meta" style="margin:6px 0 0">北京航空航天大学 · 计算机学院 · 研究领域：图数据库与知识工程、数据治理</p>
+      </div>
+      <div class="row">
+        <button onclick="go('claim')">发起认领申请</button>
+        <button class="secondary" onclick="go('network')">查看合作网络</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>关联成果（按类型分组）</h2>
+      <table>
+        <thead><tr><th>成果标题</th><th>类型</th><th>年份</th><th>关系状态</th></tr></thead>
+        <tbody>
+          <tr><td><a onclick="go('achievement')">基于属性图的学术合作网络最短路径查询优化</a></td><td>论文</td><td>2026</td><td><span class="badge">自动关联</span></td></tr>
+          <tr><td><a onclick="go('achievement')">一种面向异构学术元数据的增量去重装置</a></td><td>专利</td><td>2025</td><td><span class="badge real">本人确认</span></td></tr>
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderAchievement() {
+  return `
+    <div class="row" style="margin-bottom:8px"><span class="badge">论文</span><span class="badge real">真实</span><span class="meta mono">ID: W-101 · DOI: 10.1145/cn.2026.101</span></div>
+    <h1>基于属性图的学术合作网络最短路径查询优化</h1>
+    <div class="panel">
+      <h2>核心元数据</h2>
+      <p><b>署名顺序：</b><a onclick="go('scholar')">陈明</a>（第一作者）、林晓（通信作者）、周航（作者）</p>
+      <p><b>署名机构：</b>北京航空航天大学、清华大学 ｜ <b>发表年份：</b>2026 ｜ <b>期刊/会议：</b>软件学报</p>
+      <p><b>摘要：</b>针对学术成果平台多跳合作网络查询中的关系表多表连接瓶颈，提出基于 Neo4j 原生属性图与低峰双版本投影的最短路径检索方案。</p>
+    </div>
+    <div class="panel">
+      <h2>来源追溯</h2>
+      <p class="meta">来源：CrossRef 公开 API ｜ 外部编号：<span class="mono">cr-2026-88412</span> ｜ 最近同步：<span class="mono">2026-11-21T02:15:00Z</span></p>
+    </div>`;
+}
+
+function renderNetwork() {
+  return `
+    <h1>合作网络与最短路径（IN01）</h1>
+    <div class="panel row">
+      <input type="text" value="陈明" aria-label="起点学者">
+      <span>→</span>
+      <input type="text" value="张伟" aria-label="终点学者">
+      <select><option>最大跳数：4</option><option>最大跳数：6</option></select>
+      <button onclick="setMsg('Neo4j 原生最短路径查询完成：陈明 —[W-101]→ 林晓 —[W-209]→ 张伟（2跳，均为共同论文）')">查询最短路径</button>
+    </div>
+    ${state.msg ? `<div class="toast ${state.msgErr?'err':''}">${state.msg}</div>` : ''}
+    <div class="panel">
+      <h2>路径证据（仅共同论文边 COAUTHORED_WITH {workType: 'PAPER'}）</h2>
+      <table>
+        <thead><tr><th>跳次</th><th>学者节点</th><th>证据论文</th><th>发布版本</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>陈明 ↔ 林晓</td><td><a onclick="go('achievement')">W-101 基于属性图的学术合作网络最短路径查询优化</a></td><td class="mono">rel-20261121-01</td></tr>
+          <tr><td>2</td><td>林晓 ↔ 张伟</td><td>W-209 分布式图索引更新一致性研究</td><td class="mono">rel-20261121-01</td></tr>
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderClaim() {
+  return `
+    <h1>认领学者档案</h1>
+    <div class="panel">
+      <p class="meta">目标学者：陈明（北京航空航天大学） ｜ 当前申请状态：<span class="badge warn">${state.claimStatus}</span></p>
+      <label>核验途径</label>
+      <select id="routeSel"><option value="EMAIL">机构邮箱核验（需来源对应依据）</option><option value="DOC">工作证件核验（管理员人工审核）</option></select>
+      <label>身份对应依据 / 说明</label>
+      <textarea id="basisTxt" placeholder="填写可核验的机构主页链接或论文通信邮箱说明..."></textarea>
+      <label>邮箱验证码（演示码：123456）</label>
+      <input type="text" id="codeTxt" placeholder="输入 6 位验证码">
+      <div class="row" style="margin-top:14px">
+        <button onclick="submitClaimDemo()">提交认领申请</button>
+        <button class="secondary" onclick="state.claimStatus='DRAFT';setMsg('已保存草稿（仅本人可见）')">保存草稿</button>
+      </div>
+      ${state.msg ? `<div class="toast ${state.msgErr?'err':''}">${state.msg}</div>` : ''}
+    </div>`;
+}
+function submitClaimDemo() {
+  const b = document.getElementById('basisTxt').value.trim();
+  const c = document.getElementById('codeTxt').value.trim();
+  if (!b) return setMsg('请填写身份对应依据。', true);
+  if (c && c !== '123456') return setMsg('验证码错误（演示码为 123456）。', true);
+  state.claimStatus = 'SUBMITTED';
+  setMsg('认领申请已提交至 Core 服务（POST /core/api/v1/claims），进入审核队列。');
+}
+
+function renderIngestion() {
+  return `
+    <h1>采集任务管理（后台）</h1>
+    <div class="panel row">
+      <select><option>OpenAlex 公开 API</option><option>CrossRef 公开 API</option><option>arXiv OAI-PMH</option></select>
+      <input type="text" value="2026-01-01 ~ 2026-11-21">
+      <button onclick="state.taskStatus='RUNNING';state.taskProgress=60;setMsg('已异步受理（202 Accepted），Location: /ingest/api/v1/collection-tasks/T-901')">发起采集任务</button>
+      <button class="secondary" onclick="state.taskStatus='SUCCEEDED';state.taskProgress=100;setMsg('采集完成，已幂等交接至 Core 服务等待低峰同步。')">模拟完成</button>
+    </div>
+    ${state.msg ? `<div class="toast">${state.msg}</div>` : ''}
+    <div class="panel">
+      <table>
+        <thead><tr><th>任务ID</th><th>来源</th><th>状态</th><th>进度</th><th>检查点</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">T-901</td><td>OpenAlex</td><td><span class="badge">${state.taskStatus}</span></td><td>${state.taskProgress}%</td><td class="mono">cursor_20261121_042</td></tr>
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderReview() {
+  return `
+    <h1>认领审核（后台）</h1>
+    ${state.msg ? `<div class="toast ${state.msgErr?'err':''}">${state.msg}</div>` : ''}
+    <div class="panel">
+      <table>
+        <thead><tr><th>申请ID</th><th>申请人</th><th>目标学者</th><th>途径</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="mono">CLM-502</td><td>chenming@buaa.edu.cn</td><td>陈明</td><td>证件核验</td>
+            <td><span class="badge warn">SUBMITTED</span></td>
+            <td class="row">
+              <button onclick="setMsg('审核通过：Core 本地事务已写入 APPROVED、ACTIVE 授权与审计日志，并标记证件禁读销毁。')">通过</button>
+              <button class="secondary" onclick="setMsg('已标记为 NEEDS_INFO，退回申请人补充材料。')">要求补证</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderPortal() {
+  return `
+    <h1>我的门户</h1>
+    <div class="panel">
+      <p><b>账号：</b>demo_user@buaa.edu.cn ｜ <b>个人主页地址：</b><span class="mono">/profiles/demo-user</span></p>
+      <p class="meta">注册即拥有独立普通个人主页；认领学者档案通过后，本页关联学者门户管理权限并支持成果确认/排除。</p>
+    </div>`;
+}
+
+function render() {
+  renderNav();
+  const views = { search: renderSearch, scholar: renderScholar, achievement: renderAchievement, network: renderNetwork, claim: renderClaim, ingestion: renderIngestion, review: renderReview, portal: renderPortal };
+  document.getElementById('app').innerHTML = (views[state.view] || renderSearch)();
+}
+if (location.hash && navItems[location.hash.slice(1)]) state.view = location.hash.slice(1);
+render();
+</script>
+</body>
+</html>

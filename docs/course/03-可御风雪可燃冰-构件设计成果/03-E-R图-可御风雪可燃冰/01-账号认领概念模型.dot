@@ -1,0 +1,17 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+user_account [label="用户账号\nuser_account"];
+user_profile [label="个人主页\nuser_profile"];
+claim [label="认领申请\nclaim"];
+claim_evidence [label="认领证据\nclaim_evidence"];
+portal_authorization [label="门户授权\nportal_authorization"];
+scholar [label="学者\nscholar"];
+admin_account [label="管理员\nadmin_account"];
+user_account -> user_profile [dir=none,label="1 : 1"];
+user_account -> claim [dir=none,label="1 : 0..*"];
+scholar -> claim [dir=none,label="1 : 0..*"];
+claim -> claim_evidence [dir=none,label="1 : 0..*"];
+claim -> portal_authorization [dir=none,label="1 : 0..1"];
+user_account -> portal_authorization [dir=none,label="1 : 0..* 历史"];
+scholar -> portal_authorization [dir=none,label="1 : 0..* 历史"];
+admin_account -> claim [dir=none,label="0..1 : 0..*"];
+}

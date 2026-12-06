@@ -1,0 +1,44 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam maxMessageSize 240
+skinparam sequenceMessageAlign left
+hide footbox
+title 成果采集与学者身份整理
+autonumber
+actor "管理员" as Admin
+participant "平台" as P
+actor "获准外部来源" as Src
+entity "成果与来源记录" as Work
+entity "学者档案与参与记录" as Scholar
+Admin -> P : 选择获准来源和采集范围
+P -> Src : 获取范围内的成果资料
+Src --> P : 成果资料与原始署名
+loop 每条来源记录
+ P -> Work : 保留来源原值，核对收录条件与重复情况
+ alt 不符合收录条件
+  P -> Work : 不新增公开成果；已有记录按当前状态处理
+ else 疑似重复或来源内容冲突
+  P -> Admin : 提交候选及差异供核验
+  Admin -> P : 确定合并、分别保留或继续待核验
+  P -> Work : 依核验结论整理，保留各来源依据
+ else 新成果或符合自动合并规则
+  P -> Work : 登记成果或合并来源，按依据更新字段
+ end
+ opt 已收录成果需要整理参与者身份
+  ref over P, Scholar : 署名邮箱匹配流程
+  P -> Scholar : 保存匹配结果及依据
+ end
+ P -> Work : 按成果状态确定公开或隐藏
+end
+P --> Admin : 返回新增、更新、合并及待核验情况
+note over Work, Scholar
+论文按题目、摘要、各角色作者人员及人数比对，忽略比较顺序，保留原始名单顺序。
+专利按所属体系+专利号；项目按编号体系+项目编号；疑点交人工核验。
+来源原值保留，已核验人工值不被自动覆盖；来源更新只同步字段，无论文版本管理。
+学者身份整理不要求注册或认领，也不授予账号管理权。
+撤稿、专利失效、项目不可继续完成、奖项撤销：内部保留依据，公开检索与门户隐藏。
+end note
+@enduml

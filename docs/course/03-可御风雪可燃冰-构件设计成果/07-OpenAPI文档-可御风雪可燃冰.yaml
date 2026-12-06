@@ -1,0 +1,884 @@
+openapi: 3.0.3
+info:
+  title: CognitaNexus 学术成果分享平台 API
+  version: 1.0.0
+  description: |
+    三服务（Core :8081、Ingestion :8082、Query :8083）与三个独立 Neo4j 5 Community 图库实例的核心 HTTP 契约。
+    经 Nginx 统一同源反向代理按 /core、/ingest、/query 前缀路由。
+servers:
+  - url: /
+    description: Nginx 统一同源入口
+tags:
+  - name: Query
+    description: 公开检索、学者门户、统计与合作网络（Query 服务，只读版本化图投影）
+  - name: Core
+    description: 认证、认领申请、审核决策与内部交接（Core 服务，权威强一致写）
+  - name: Ingestion
+    description: 异步采集任务调度与进度查询（Ingestion 服务）
+paths:
+  /query/api/v1/works:
+    get:
+      tags: [Query]
+      operationId: searchWorks
+      summary: 学术成果检索（含过滤、分面聚合与版本化游标分页）
+      security: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: type
+          in: query
+          schema: { type: string, enum: [PAPER, PATENT, PROJECT, AWARD] }
+        - name: fieldId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: institutionId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: yearFrom
+          in: query
+          schema: { type: integer }
+        - name: yearTo
+          in: query
+          schema: { type: integer }
+        - name: dataKind
+          in: query
+          schema: { type: string, enum: [REAL, SIMULATED, MIXED], default: REAL }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [RELEVANCE, YEAR_DESC, UPDATED_DESC], default: RELEVANCE }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 检索结果页（附当前发布版本号与分面统计）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkPage' }
+        '400':
+          description: 参数非法或版本化游标过期
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: 查询服务或图索引暂不可用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/works/{id}:
+    get:
+      tags: [Query]
+      operationId: getWorkDetail
+      summary: 获取成果详情（含类型专属字段、署名顺序与公开来源链接）
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 成果详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkDetail' }
+        '404':
+          description: 成果不存在或已隐藏
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/scholars/{id}:
+    get:
+      tags: [Query]
+      operationId: getScholarPortal
+      summary: 获取学者公开门户信息
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 学者门户信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScholarPortal' }
+        '404':
+          description: 学者不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/scholars/{id}/works:
+    get:
+      tags: [Query]
+      operationId: listScholarWorks
+      summary: 分页查询学者关联的公开成果
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: type
+          in: query
+          schema: { type: string, enum: [PAPER, PATENT, PROJECT, AWARD] }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 学者关联成果分页列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkPage' }
+        '400':
+          description: 游标失效或参数无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/network/coauthors/{scholarId}:
+    get:
+      tags: [Query]
+      operationId: getCoauthorNetwork
+      summary: 获取学者多跳合作网络子图（Neo4j 原生图遍历）
+      security: []
+      parameters:
+        - name: scholarId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: workType
+          in: query
+          schema: { type: string, enum: [PAPER, PATENT, PROJECT, AWARD], default: PAPER }
+        - name: maxDepth
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 3, default: 2 }
+      responses:
+        '200':
+          description: 合作网络节点与带权边
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CoauthorNetworkResult' }
+        '404':
+          description: 学者不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/network/shortest-path:
+    get:
+      tags: [Query]
+      operationId: getShortestPaperPath
+      summary: 查询两位学者间的共同论文最短路径（IN01）
+      security: []
+      parameters:
+        - name: fromScholarId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: toScholarId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: maxDepth
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 6, default: 6 }
+      responses:
+        '200':
+          description: 最短路径结果（每跳含共同论文ID证据与发布版本）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShortestPathResult' }
+        '400':
+          description: 参数无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /query/api/v1/statistics:
+    get:
+      tags: [Query]
+      operationId: getStatistics
+      summary: 按机构、领域或年份获取公开去重成果统计与热点
+      security: []
+      parameters:
+        - name: groupBy
+          in: query
+          required: true
+          schema: { type: string, enum: [institution, field, year] }
+        - name: dataKind
+          in: query
+          schema: { type: string, enum: [REAL, SIMULATED, MIXED], default: REAL }
+      responses:
+        '200':
+          description: 预计算统计快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StatisticsSnapshot' }
+  /core/api/v1/auth/register:
+    post:
+      tags: [Core]
+      operationId: registerAccount
+      summary: 用户注册并同事务创建普通个人主页
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: 注册成功并下发会话 Cookie
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountProfileDTO' }
+        '400':
+          description: 验证码无效或格式错误
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 邮箱已被注册
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/auth/login:
+    post:
+      tags: [Core]
+      operationId: loginAccount
+      summary: 用户登录（写 Redis 会话并下发 HttpOnly Cookie）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountProfileDTO' }
+        '401':
+          description: 账号或密码错误
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429':
+          description: 登录尝试过于频繁
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/claims:
+    post:
+      tags: [Core]
+      operationId: createClaim
+      summary: 创建学者认领申请草稿（幂等）
+      security:
+        - UserSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateClaimRequest' }
+      responses:
+        '201':
+          description: 创建新草稿
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimDTO' }
+        '200':
+          description: 返回既有进行中申请
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimDTO' }
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/claims/{id}/submissions:
+    post:
+      tags: [Core]
+      operationId: submitClaim
+      summary: 提交认领申请进入核验流程
+      security:
+        - UserSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SubmitClaimRequest' }
+      responses:
+        '200':
+          description: 提交成功，返回更新后的申请状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimDTO' }
+        '403':
+          description: 非申请人本人无权操作
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 版本冲突或当前状态不允许提交
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/admin/claims:
+    get:
+      tags: [Core]
+      operationId: listAdminClaims
+      summary: 管理员查询待审核认领队列
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [SUBMITTED, DISPUTED, NEEDS_INFO, APPROVED, REJECTED] }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 认领审核队列分页
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimPage' }
+        '403':
+          description: 缺少审核管理员权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/admin/claims/{id}/decisions:
+    post:
+      tags: [Core]
+      operationId: decideClaim
+      summary: 管理员提交认领审核决定（Core 本地强事务）
+      security:
+        - AdminSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClaimDecisionRequest' }
+      responses:
+        '200':
+          description: 审核决定已生效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimDecisionDTO' }
+        '403':
+          description: 无审核权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 乐观锁版本冲突或授权竞争转争议
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/profiles/{slug}:
+    get:
+      tags: [Core]
+      operationId: getPublicProfile
+      summary: 获取普通个人主页信息（对应我的门户稳定公开地址）
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 个人主页公开资料与关联学者标识
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountProfileDTO' }
+        '404':
+          description: 主页不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/scholars/{id}:
+    patch:
+      tags: [Core]
+      operationId: updateScholarPortal
+      summary: 学者本人编辑门户公开简介与研究领域（需对象级有效授权）
+      security:
+        - UserSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateScholarPortalRequest' }
+      responses:
+        '200':
+          description: 更新后的学者门户信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScholarPortal' }
+        '403':
+          description: 无该学者门户有效授权
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 乐观锁版本冲突
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/api/v1/participations/{id}/decisions:
+    post:
+      tags: [Core]
+      operationId: decideParticipation
+      summary: 学者本人确认或排除某条成果参与关系（EXCLUDED 即时生效）
+      security:
+        - UserSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ParticipationDecisionRequest' }
+      responses:
+        '200':
+          description: 参与关系状态更新结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ParticipationDecisionDTO' }
+        '403':
+          description: 非已授权学者本人无权操作
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /core/internal/batches:
+    post:
+      tags: [Core]
+      operationId: handoffStagingBatch
+      summary: 内部接口：接收 Ingestion 暂存批次并幂等入库（服务间调用）
+      security:
+        - InternalServiceBearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HandoffBatchRequest' }
+      responses:
+        '200':
+          description: 批次幂等受理回执
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HandoffBatchReceipt' }
+        '401':
+          description: 内部服务凭据无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /ingest/api/v1/collection-tasks:
+    post:
+      tags: [Ingestion]
+      operationId: createCollectionTask
+      summary: 异步创建数据采集任务
+      security:
+        - AdminSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCollectionTaskRequest' }
+      responses:
+        '202':
+          description: 任务已持久化入队
+          headers:
+            Location:
+              schema: { type: string }
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CollectionTaskDTO' }
+        '400':
+          description: 来源未获准或时间范围非法
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 无采集管理权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    get:
+      tags: [Ingestion]
+      operationId: listCollectionTasks
+      summary: 查询采集任务列表
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, STOPPED] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 采集任务列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CollectionTaskPage' }
+  /ingest/api/v1/collection-tasks/{id}:
+    get:
+      tags: [Ingestion]
+      operationId: getCollectionTask
+      summary: 轮询采集任务状态、进度与检查点
+      security:
+        - AdminSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 采集任务详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CollectionTaskDTO' }
+        '404':
+          description: 任务不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /ingest/api/v1/collection-tasks/{id}/retries:
+    post:
+      tags: [Ingestion]
+      operationId: retryCollectionTask
+      summary: 从检查点重试失败的采集任务
+      security:
+        - AdminSessionCookie: []
+          CsrfTokenHeader: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetryTaskRequest' }
+      responses:
+        '202':
+          description: 任务已重新入队
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CollectionTaskDTO' }
+        '409':
+          description: 仅 FAILED 状态允许重试
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+components:
+  securitySchemes:
+    UserSessionCookie:
+      type: apiKey
+      in: cookie
+      name: cn_session
+      description: 普通用户 HttpOnly 会话 Cookie（由 Core 签发并存储于 Redis :6379）
+    AdminSessionCookie:
+      type: apiKey
+      in: cookie
+      name: cn_admin_session
+      description: 管理后台独立 HttpOnly 会话 Cookie
+    CsrfTokenHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: 写操作双提交防跨站令牌
+    InternalServiceBearer:
+      type: http
+      scheme: bearer
+      description: 内部服务间调用独立凭据（不继承用户权限）
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [email, password, name, verifyCode]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 64 }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        verifyCode: { type: string, minLength: 6, maxLength: 6 }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    AccountProfileDTO:
+      type: object
+      required: [userId, name, slug]
+      properties:
+        userId: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        linkedScholarId: { type: string, format: uuid, nullable: true }
+    CreateClaimRequest:
+      type: object
+      required: [scholarId, route, basisText]
+      properties:
+        scholarId: { type: string, format: uuid }
+        route: { type: string, enum: [EMAIL, DOC] }
+        basisText: { type: string, minLength: 5, maxLength: 1000 }
+    SubmitClaimRequest:
+      type: object
+      required: [version, evidenceIds]
+      properties:
+        version: { type: integer, format: int64 }
+        evidenceIds: { type: array, items: { type: string, format: uuid }, minItems: 1 }
+        emailVerifyCode: { type: string, nullable: true }
+    ClaimDTO:
+      type: object
+      required: [id, scholarId, route, status, version, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        scholarId: { type: string, format: uuid }
+        route: { type: string, enum: [EMAIL, DOC] }
+        status: { type: string, enum: [DRAFT, SUBMITTED, NEEDS_INFO, DISPUTED, APPROVED, REJECTED] }
+        version: { type: integer, format: int64 }
+        missingItems: { type: array, items: { type: string } }
+        updatedAt: { type: string, format: date-time }
+    ClaimPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ClaimDTO' } }
+        nextCursor: { type: string, nullable: true }
+    ClaimDecisionRequest:
+      type: object
+      required: [version, decision, reason]
+      properties:
+        version: { type: integer, format: int64 }
+        decision: { type: string, enum: [APPROVE, NEEDS_INFO, REJECT, MARK_DISPUTED] }
+        reason: { type: string, minLength: 2, maxLength: 500 }
+        missingItems: { type: array, items: { type: string } }
+    ClaimDecisionDTO:
+      type: object
+      required: [claimId, finalStatus, authorizationId, decidedAt]
+      properties:
+        claimId: { type: string, format: uuid }
+        finalStatus: { type: string, enum: [APPROVED, NEEDS_INFO, REJECTED, DISPUTED] }
+        authorizationId: { type: string, format: uuid, nullable: true }
+        decidedAt: { type: string, format: date-time }
+    HandoffBatchRequest:
+      type: object
+      required: [batchId, sourceId, contentHash, records]
+      properties:
+        batchId: { type: string, format: uuid }
+        sourceId: { type: string, format: uuid }
+        contentHash: { type: string }
+        records: { type: array, items: { type: object } }
+    HandoffBatchReceipt:
+      type: object
+      required: [batchId, inserted, updated, merged, pending, failed]
+      properties:
+        batchId: { type: string, format: uuid }
+        inserted: { type: integer }
+        updated: { type: integer }
+        merged: { type: integer }
+        pending: { type: integer }
+        failed: { type: integer }
+    CreateCollectionTaskRequest:
+      type: object
+      required: [sourceId, dateFrom, dateTo]
+      properties:
+        sourceId: { type: string, format: uuid }
+        dateFrom: { type: string, format: date }
+        dateTo: { type: string, format: date }
+        maxRecords: { type: integer, minimum: 1, maximum: 100000, nullable: true }
+    RetryTaskRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 2, maxLength: 300 }
+        fromCheckpoint: { type: boolean, default: true }
+    CollectionTaskDTO:
+      type: object
+      required: [id, sourceId, status, processed, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        sourceId: { type: string, format: uuid }
+        status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, STOPPED] }
+        processed: { type: integer }
+        total: { type: integer, nullable: true }
+        checkpoint: { type: string, nullable: true }
+        lastError: { type: string, nullable: true }
+        updatedAt: { type: string, format: date-time }
+    CollectionTaskPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CollectionTaskDTO' } }
+    WorkSummary:
+      type: object
+      required: [id, type, title, dataKind, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [PAPER, PATENT, PROJECT, AWARD] }
+        title: { type: string }
+        year: { type: integer, nullable: true }
+        dataKind: { type: string, enum: [REAL, SIMULATED] }
+        authors: { type: array, items: { type: string } }
+        updatedAt: { type: string, format: date-time }
+    WorkPage:
+      type: object
+      required: [releaseVersion, asOf, items]
+      properties:
+        releaseVersion: { type: string }
+        asOf: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/WorkSummary' } }
+        nextCursor: { type: string, nullable: true }
+        facets: { type: object }
+    WorkDetail:
+      type: object
+      required: [id, type, title, participants, typeDetails]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [PAPER, PATENT, PROJECT, AWARD] }
+        title: { type: string }
+        year: { type: integer, nullable: true }
+        abstractText: { type: string, nullable: true }
+        participants: { type: array, items: { type: object } }
+        typeDetails: { type: object }
+        sourceLinks: { type: array, items: { type: string, format: uri } }
+    ScholarPortal:
+      type: object
+      required: [id, displayName, claimStatus]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        claimStatus: { type: string, enum: [UNCLAIMED, CLAIMED] }
+        institutionName: { type: string, nullable: true }
+        fields: { type: array, items: { type: string } }
+        bio: { type: string, nullable: true }
+    CoauthorNetworkResult:
+      type: object
+      required: [releaseVersion, nodes, edges]
+      properties:
+        releaseVersion: { type: string }
+        nodes: { type: array, items: { type: object } }
+        edges: { type: array, items: { type: object } }
+    ShortestPathResult:
+      type: object
+      required: [releaseVersion, status, hops, scholars, evidenceEdges]
+      properties:
+        releaseVersion: { type: string }
+        status: { type: string, enum: [FOUND, NOT_FOUND, LIMIT_EXCEEDED] }
+        hops: { type: integer }
+        scholars: { type: array, items: { type: object } }
+        evidenceEdges: { type: array, items: { type: object } }
+    StatisticsSnapshot:
+      type: object
+      required: [releaseVersion, asOf, unit, buckets]
+      properties:
+        releaseVersion: { type: string }
+        asOf: { type: string, format: date-time }
+        unit: { type: string, enum: [DISTINCT_WORK] }
+        buckets:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              label: { type: string }
+              count: { type: integer }
+              rank: { type: integer }
+    UpdateScholarPortalRequest:
+      type: object
+      required: [version]
+      properties:
+        version: { type: integer, format: int64 }
+        bio: { type: string, maxLength: 2000, nullable: true }
+        fieldIds: { type: array, items: { type: string, format: uuid } }
+        publicEmailVisible: { type: boolean }
+    ParticipationDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [CONFIRM, EXCLUDE] }
+        note: { type: string, maxLength: 300, nullable: true }
+    ParticipationDecisionDTO:
+      type: object
+      required: [participationId, status, updatedAt]
+      properties:
+        participationId: { type: string, format: uuid }
+        status: { type: string, enum: [CONFIRMED, EXCLUDED, PENDING] }
+        updatedAt: { type: string, format: date-time }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }

@@ -1,0 +1,39 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam maxMessageSize 240
+skinparam sequenceMessageAlign left
+hide footbox
+title 公开检索业务流程
+autonumber
+actor "访客" as User
+participant "平台" as P
+entity "学术成果" as Work
+entity "学者档案" as Scholar
+User -> P : 输入关键词，选择成果或学者范围及筛选、排序
+alt 检索成果
+ P -> Work : 查找符合条件且允许公开展示的成果
+ Work --> P : 符合条件的成果摘要与来源链接
+else 检索学者
+ P -> Scholar : 查找符合条件的公开学者档案
+ Scholar --> P : 允许公开的学者资料
+end
+alt 有匹配内容
+ P --> User : 按所选方式展示结果，提供详情入口
+ opt 访客调整筛选、排序或浏览后续结果
+  User -> P : 在当前检索范围内调整条件或继续浏览
+  P --> User : 展示相应公开结果
+ end
+else 无匹配内容
+ P --> User : 告知无匹配，可调整条件重新检索
+end
+note over User, Scholar
+公开浏览和检索无需注册；未认领学者同样可以检索与浏览。
+撤稿论文、失效专利、不可继续完成的终止项目、撤销获奖在检索及门户中隐藏。
+待核验内容按公开规则处理；私有邮箱、账号登录邮箱、证件与审核材料不公开。
+多来源对应同一成果只展示一项，PDF仅提供来源链接；不提供论文版本管理。
+学者成果列表不将待核验关系标为本人确认，已排除关联不自动恢复。
+end note
+@enduml

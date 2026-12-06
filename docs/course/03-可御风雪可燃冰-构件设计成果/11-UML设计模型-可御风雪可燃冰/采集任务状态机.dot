@@ -1,0 +1,13 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+node [style=rounded]; QUEUED -> RUNNING [label="acquire / fence+1"];
+RUNNING -> SUCCEEDED [label="全部批次完成"];
+RUNNING -> RETRY_WAIT [label="可重试错误且次数未耗尽"];
+RETRY_WAIT -> QUEUED [label="退避到期"];
+RUNNING -> FAILED [label="不可重试/次数耗尽"];
+QUEUED -> STOPPED [label="cancel"];
+RUNNING -> STOPPED [label="批次提交后见取消标记"];
+FAILED -> QUEUED [label="retry [管理员]"];
+RUNNING -> RETRY_WAIT [label="租约过期 / 拒绝旧fence"];
+RETRY_WAIT -> STOPPED [label="cancel"];
+
+}

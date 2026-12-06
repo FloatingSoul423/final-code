@@ -1,0 +1,19 @@
+@startuml
+title 公开检索设计时序（Neo4j query_db 版本化投影）
+actor 浏览器前端 as FE
+participant QueryController as QC
+participant FulltextSearchModule as FS
+database "neo4j-query (:7689)" as DQ
+database "Redis 缓存 (:6380)" as RK
+FE -> QC : GET /query/api/v1/works?q=...&cursor=...
+QC -> FS : 校验参数与游标
+FS -> DQ : 读取 active PublishRelease.releaseVersion
+DQ --> FS : releaseVersion
+FS -> FS : 若游标版本号不匹配或过期，返回 400
+FS -> DQ : 调用 pub_work_fulltext_idx (cjk/BM25) + 过滤与分面聚合
+DQ --> FS : 命中列表与分面统计 (故障返回 503)
+FS -> RK : 读取分类树缓存 field-tree:{releaseVersion}
+RK --> FS : 分类树
+FS --> QC : 白名单 WorkPage DTO + 新版本化游标
+QC --> FE : 200 OK (releaseVersion, asOf, items, facets)
+@enduml

@@ -1,0 +1,21 @@
+@startuml
+title 索引、缓存与低峰期定时同步数据流（Neo4j 三图库）
+left to right direction
+component "Ingestion (:8082)" as I
+database "ingestion_db" as DI
+component "Core (:8081)" as C
+database "core_db" as DC
+component "Query (:8083)" as Q
+database "query_db
+(双版本投影 + 全文索引)" as DQ
+database "Redis 会话 (:6379)" as RS
+database "Redis 缓存 (:6380)" as RK
+
+I --> DI : 写入任务/检查点/暂存批次
+I --> C : 幂等交接批次
+C --> DC : 本地强事务写权威节点与 ChangeLog
+C --> RS : 会话读写与撤权失效
+Q --> C : 低峰期按 revision 拉取增量批次
+Q --> DQ : 写入新版本投影并原子切换 releaseVersion
+Q --> RK : 缓存分类树与预计算排行榜
+@enduml

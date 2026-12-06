@@ -1,0 +1,17 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+approved_source [label="获准来源\napproved_source"];
+collection_task [label="采集任务\ncollection_task"];
+source_record [label="来源记录\nsource_record"];
+work [label="成果\nwork"];
+work_update [label="更新记录\nwork_update"];
+verification_case [label="数据核验\nverification_case"];
+audit_log [label="审计\naudit_log"];
+change_log [label="事务事件\nchange_log"];
+approved_source -> collection_task [dir=none,label="1 : 0..*"];
+approved_source -> source_record [dir=none,label="1 : 0..*"];
+collection_task -> source_record [dir=none,label="1 : 0..*"];
+work -> source_record [dir=none,label="0..1 : 0..*"];
+work -> work_update [dir=none,label="1 : 0..*"];
+source_record -> work_update [dir=none,label="0..1 : 0..*"];
+work -> verification_case [dir=none,label="0..1 : 0..*"];
+}

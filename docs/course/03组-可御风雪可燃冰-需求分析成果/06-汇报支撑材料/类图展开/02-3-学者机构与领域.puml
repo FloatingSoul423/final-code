@@ -1,0 +1,95 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam classBackgroundColor #F4F8FC
+skinparam classBorderColor #395A78
+skinparam ArrowColor #5A6C7D
+skinparam noteBackgroundColor #FFF8DE
+skinparam noteBorderColor #B49A52
+skinparam nodesep 35
+skinparam ranksep 45
+hide circle
+hide empty methods
+left to right direction
+title 学者资料、任职和统一分类
+class "学者档案" as Scholar {
+  学者ID : 唯一且稳定
+  中文名、英文名、其他署名
+  主要展示名
+  采集简介
+  采集联系邮箱及来源、个人对应依据
+  邮箱性质 : 个人/共享/未明确
+  本人联系邮箱及公开设置
+  外部身份标识及来源（已有时）
+  公开状态 : 公开/隐藏
+  认领状态 : 由当前有效授权确定
+}
+class "个人主页资料" as Profile {
+  用户简介、头像、公开设置
+  未认领时填写的当前单位资料
+}
+class "机构" as Org {
+  机构ID、规范名称
+  别名及来源
+  机构类别（来源已知时）
+}
+class "学者任职记录" as Affiliation {
+  任职起止时间（已知时）
+  是否当前任职
+  是否主机构
+  信息来源
+}
+class "学术领域" as Field {
+  领域ID、规范名称
+}
+class "领域新增申请" as FieldProposal {
+  申请ID、建议名称、说明
+  审核结果、理由、时间
+}
+class "项目类别" as ProjectCategory {
+  类别ID、规范名称
+}
+class "科研项目" as Project {
+  项目ID、来源原始类别
+}
+abstract class "学术成果" as Work {
+  成果ID、名称
+}
+class "用户账号" as User {
+  账号ID、个人姓名、私有登录邮箱
+}
+class "管理员账号" as Admin {
+  管理员ID
+}
+
+User "1" -- "1" Profile : 个人普通资料
+Scholar "1" -- "0..*" Affiliation : 任职记录
+Org "1" -- "0..*" Affiliation : 所属机构
+Scholar "0..*" -- "0..*" Field : 多选研究领域
+Work "0..*" -- "0..*" Field : 多选成果领域
+Scholar "1" -- "0..*" FieldProposal : 本人认领后申请
+FieldProposal "0..*" -- "0..1" Field : 新增或采用同义项
+Admin "0..1" -- "0..*" FieldProposal : 审核人
+Project "0..*" -- "0..1" ProjectCategory : 统一类别
+note left of Scholar
+姓名共同保留；主要展示名按已确认四类成果署名次数选择，
+并列优先英文；再并列保留已有值，首次交管理员确定。
+账号邮箱、采集邮箱、本人联系邮箱分别保存。
+优先本人联系邮箱，其次许可公开的采集邮箱；
+本人选择不公开时两者均不显示。
+end note
+note right of Affiliation
+一学者可有多个当前机构，主机构至多一个；认领后本人选择。
+未认领时仅沿用来源明确的主机构，否则并列、不推定。
+历史任职和成果署名单位不随当前机构修改。
+end note
+note bottom of FieldProposal
+管理员负责维护统一领域与项目类别列表。
+从统一列表多选已有领域；新增申请经管理员审核后公共可选。
+领域列表与项目类别、专利分类号、论文关键词是不同概念。
+项目统一类别与原始类别分别保留；无法分类时不强行归类。
+end note
+@enduml
