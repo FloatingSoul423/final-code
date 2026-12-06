@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,25 +24,24 @@ import org.springframework.scheduling.annotation.Scheduled;
 public final class KuzuSnapshots implements AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(KuzuSnapshots.class);
-  private static final String SEARCH =
-      """
-      CALL QUERY_FTS_INDEX('Work','work_text',$keyword)
-      WHERE ($nature = 'ALL' OR node.nature = $nature)
-        AND ($kind = '' OR node.kind = $kind)
-        AND (NOT $seek OR score < $lastScore OR (score = $lastScore AND node.id > $lastId))
-      """;
+  static final int DEFAULT_QUERY_THREADS =
+      Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
 
   private final Path root;
   private final long bufferBytes;
   private final long timeoutMillis;
+  private final int queryThreads;
+  private final long acquireTimeoutMillis;
+  private final long fastAcquireTimeoutMillis;
   private final Semaphore searchPermits;
+  private final Semaphore fastPermits;
   private final boolean incremental;
   private final Object activeLock = new Object();
   private Snapshot active;
   private boolean closed;
 
   public KuzuSnapshots(Path root, long bufferBytes, long timeoutMillis, int maxConcurrentSearches) {
-    this(root, bufferBytes, timeoutMillis, maxConcurrentSearches, false);
+    this(root, bufferBytes, timeoutMillis, maxConcurrentSearches, false, DEFAULT_QUERY_THREADS, 0L);
   }
 
   KuzuSnapshots(
@@ -50,10 +50,33 @@ public final class KuzuSnapshots implements AutoCloseable {
       long timeoutMillis,
       int maxConcurrentSearches,
       boolean incremental) {
+    this(
+        root,
+        bufferBytes,
+        timeoutMillis,
+        maxConcurrentSearches,
+        incremental,
+        DEFAULT_QUERY_THREADS,
+        0L);
+  }
+
+  KuzuSnapshots(
+      Path root,
+      long bufferBytes,
+      long timeoutMillis,
+      int maxConcurrentSearches,
+      boolean incremental,
+      int queryThreads,
+      long acquireTimeoutMillis) {
     this.root = root;
     this.bufferBytes = bufferBytes;
     this.timeoutMillis = timeoutMillis;
-    this.searchPermits = new Semaphore(maxConcurrentSearches);
+    this.queryThreads = Math.max(1, queryThreads);
+    this.acquireTimeoutMillis = Math.max(0L, acquireTimeoutMillis);
+    this.fastAcquireTimeoutMillis =
+        acquireTimeoutMillis > 0L ? Math.min(acquireTimeoutMillis, 2000L) : 500L;
+    this.searchPermits = new Semaphore(maxConcurrentSearches, true);
+    this.fastPermits = new Semaphore(Math.max(16, maxConcurrentSearches * 4), true);
     this.incremental = incremental;
   }
 
@@ -93,66 +116,183 @@ public final class KuzuSnapshots implements AutoCloseable {
       KuzuSearchQuery query,
       KuzuSearchPageService.Cursor cursor,
       int limit) {
-    return read(
-        generation, revision, snapshot, connection -> search(connection, query, cursor, limit));
+    return searchWithMode(generation, revision, snapshot, query, cursor, limit).hits();
   }
 
-  private static List<Hit> search(
-      Connection connection,
+  SearchHits searchWithMode(
+      String generation,
+      long revision,
+      String snapshot,
       KuzuSearchQuery query,
       KuzuSearchPageService.Cursor cursor,
       int limit) {
-    boolean withYears = KuzuSnapshotBuilder.hasSearchYears(connection);
-    boolean withFullText = KuzuSnapshotBuilder.hasFullText(connection);
-    if ((query.yearFrom() != null || query.yearTo() != null) && !withYears) {
+    return readSession(
+        generation,
+        revision,
+        snapshot,
+        session ->
+            searchOnConnection(session.connection(), query, cursor, limit, session.capabilities()));
+  }
+
+  static boolean isMultiTerm(String keyword) {
+    return keyword != null && keyword.strip().split("\\s+").length >= 2;
+  }
+
+  static SearchHits searchOnConnection(
+      Connection connection,
+      KuzuSearchQuery query,
+      KuzuSearchPageService.Cursor cursor,
+      int limit,
+      KuzuSnapshotBuilder.SnapshotCapabilities caps) {
+    if ((query.yearFrom() != null || query.yearTo() != null) && !caps.searchYears()) {
       throw new BusinessException(ErrorCode.VIEW_UPDATING, "当前 Kùzu 快照的年份索引尚未发布");
     }
-    var cypher = new StringBuilder(SEARCH);
+    boolean multiTerm = isMultiTerm(query.keyword());
+    boolean tryConjunctive;
+    if (cursor != null && cursor.conjunctive() != null) {
+      tryConjunctive = cursor.conjunctive();
+    } else {
+      tryConjunctive = multiTerm;
+    }
+    List<Hit> hits = executeSearch(connection, query, cursor, limit, caps, tryConjunctive);
+    if (cursor == null && tryConjunctive && hits.isEmpty()) {
+      hits = executeSearch(connection, query, null, limit, caps, false);
+      return new SearchHits(hits, false);
+    }
+    return new SearchHits(hits, tryConjunctive);
+  }
+
+  private static List<Hit> executeSearch(
+      Connection connection,
+      KuzuSearchQuery query,
+      KuzuSearchPageService.Cursor cursor,
+      int limit,
+      KuzuSnapshotBuilder.SnapshotCapabilities caps,
+      boolean conjunctive) {
+    boolean withYears = caps.searchYears();
+    boolean withFullText = caps.fullText();
+    boolean filterNature =
+        !"ALL".equals(query.nature()) && !(caps.allReal() && "REAL".equals(query.nature()));
+    boolean filterKind = query.kind() != null;
+
+    var cypher = new StringBuilder();
+    cypher.append("CALL QUERY_FTS_INDEX('Work','work_text',$keyword");
+    if (conjunctive) {
+      cypher.append(", conjunctive := true");
+    }
+    cypher.append(")\n");
+
+    List<String> predicates = new ArrayList<>();
     Map<String, Value> parameters = new HashMap<>();
     try {
       parameters.put("keyword", new Value(query.keyword()));
-      parameters.put("nature", new Value(query.nature()));
-      parameters.put("kind", new Value(query.kind() == null ? "" : query.kind()));
-      parameters.put("seek", new Value(cursor != null));
-      parameters.put("lastScore", new Value(cursor == null ? 0.0 : cursor.score()));
-      parameters.put("lastId", new Value(cursor == null ? "" : cursor.workId()));
       parameters.put("limit", new Value((long) limit));
+      if (filterNature) {
+        parameters.put("nature", new Value(query.nature()));
+        predicates.add("node.nature = $nature");
+      }
+      if (filterKind) {
+        parameters.put("kind", new Value(query.kind()));
+        predicates.add("node.kind = $kind");
+      }
       if (query.topic() != null) {
         parameters.put("topic", new Value(query.topic()));
-        cypher.append(" AND $topic IN node.topic_ids\n");
+        predicates.add("$topic IN node.topic_ids");
       }
       if (query.organization() != null) {
         parameters.put("organization", new Value(query.organization()));
-        cypher.append(" AND $organization IN node.organizations\n");
+        predicates.add("$organization IN node.organizations");
       }
       if (query.yearFrom() != null) {
         parameters.put("yearFrom", new Value(query.yearFrom()));
-        cypher.append(" AND node.publication_year >= $yearFrom\n");
+        predicates.add("node.publication_year >= $yearFrom");
       }
       if (query.yearTo() != null) {
         parameters.put("yearTo", new Value(query.yearTo()));
-        cypher.append(" AND node.publication_year <= $yearTo\n");
+        predicates.add("node.publication_year <= $yearTo");
       }
-      cypher.append("RETURN node.id, score, node.title, node.kind, node.nature");
-      if (withYears) {
-        cypher.append(", node.publication_year");
+      if (cursor != null) {
+        parameters.put("lastScore", new Value(cursor.score()));
+        parameters.put("lastId", new Value(cursor.workId()));
+        predicates.add("(score < $lastScore OR (score = $lastScore AND node.id > $lastId))");
       }
-      if (withFullText) {
-        cypher.append(", node.full_text_url_compact");
+      if (!predicates.isEmpty()) {
+        cypher.append("WHERE ").append(String.join("\n  AND ", predicates)).append('\n');
       }
-      cypher.append("\nORDER BY score DESC, node.id ASC\nLIMIT $limit\n");
+
+      // 两段式检索（Kùzu 0.11 FTS SEMI_MASKER 优化）：
+      // 1) FTS 阶段仅取 (node.id, score)，绝不让 SEMI_MASKER 提前扫描数百万行 Work.title / url 磁盘列；
+      //    无额外 WHERE 过滤时直接下推 TOP := $top 到 FTS 内部算子，将 morsel 扫描量压缩到百级；
+      // 2) 仅对最终胜出的 <= limit 条 workId 执行参数化 PRIMARY_KEY_SCAN 回查标题与元数据（~5ms）。
+      boolean pushTopIntoFts = predicates.isEmpty();
+      if (pushTopIntoFts) {
+        long ftsTop = Math.max(limit * 6L, 128L);
+        parameters.put("top", new Value(ftsTop));
+        int insertAt = cypher.indexOf(")\n");
+        cypher.insert(insertAt, ", TOP := $top");
+        cypher.append("RETURN node.id, score\n");
+        cypher.append("ORDER BY score DESC, node.id ASC\n");
+        cypher.append("LIMIT $limit\n");
+      } else if (cursor == null) {
+        long prelimit = Math.max(limit * 6L, 128L);
+        parameters.put("prelimit", new Value(prelimit));
+        cypher.append("WITH node, score\n");
+        cypher.append("ORDER BY score DESC\n");
+        cypher.append("LIMIT $prelimit\n");
+        cypher.append("RETURN node.id, score\n");
+        cypher.append("ORDER BY score DESC, node.id ASC\n");
+        cypher.append("LIMIT $limit\n");
+      } else {
+        cypher.append("RETURN node.id, score\n");
+        cypher.append("ORDER BY score DESC, node.id ASC\n");
+        cypher.append("LIMIT $limit\n");
+      }
+
+      List<ScoredId> scoredIds = new ArrayList<>(limit);
       try (var statement = connection.prepare(cypher.toString());
           var result = connection.execute(statement, parameters)) {
         KuzuCypher.check(result);
-        List<Hit> hits = new ArrayList<>();
         while (result.hasNext()) {
           try (var row = result.getNext();
               var id = row.getValue(0);
-              var score = row.getValue(1);
-              var title = row.getValue(2);
-              var kind = row.getValue(3);
-              var nature = row.getValue(4)) {
-            int col = 5;
+              var score = row.getValue(1)) {
+            scoredIds.add(new ScoredId(id.getValue(), score.getValue()));
+          }
+        }
+      }
+      if (scoredIds.isEmpty()) {
+        return List.of();
+      }
+      return hydrateHits(connection, scoredIds, withYears, withFullText);
+    } finally {
+      parameters.values().forEach(Value::close);
+    }
+  }
+
+  private static List<Hit> hydrateHits(
+      Connection connection, List<ScoredId> scoredIds, boolean withYears, boolean withFullText) {
+    StringBuilder pkCypher =
+        new StringBuilder("MATCH (w:Work {id:$id}) RETURN w.title, w.kind, w.nature");
+    if (withYears) {
+      pkCypher.append(", w.publication_year");
+    }
+    if (withFullText) {
+      pkCypher.append(", w.full_text_url_compact");
+    }
+    List<Hit> hits = new ArrayList<>(scoredIds.size());
+    try (var pkStmt = connection.prepare(pkCypher.toString())) {
+      for (ScoredId item : scoredIds) {
+        try (var idVal = new Value(item.workId());
+            var result = connection.execute(pkStmt, Map.of("id", idVal))) {
+          KuzuCypher.check(result);
+          if (!result.hasNext()) {
+            continue;
+          }
+          try (var row = result.getNext();
+              var title = row.getValue(0);
+              var kind = row.getValue(1);
+              var nature = row.getValue(2)) {
+            int col = 3;
             Integer pubYear = null;
             if (withYears) {
               try (var yr = row.getValue(col++)) {
@@ -170,12 +310,11 @@ public final class KuzuSnapshots implements AutoCloseable {
                 }
               }
             }
-            String workId = id.getValue();
-            KuzuUrlCodec.SourceLink source = KuzuUrlCodec.deriveSource(workId);
+            KuzuUrlCodec.SourceLink source = KuzuUrlCodec.deriveSource(item.workId());
             hits.add(
                 new Hit(
-                    workId,
-                    score.getValue(),
+                    item.workId(),
+                    item.score(),
                     title.getValue(),
                     kind.getValue(),
                     nature.getValue(),
@@ -185,19 +324,52 @@ public final class KuzuSnapshots implements AutoCloseable {
                     source == null ? null : source.sourceUrl()));
           }
         }
-        return List.copyOf(hits);
       }
-    } finally {
-      parameters.values().forEach(Value::close);
     }
+    return List.copyOf(hits);
   }
 
+  private record ScoredId(String workId, double score) {}
+
   <T> T read(String generation, long revision, Function<Connection, T> query) {
-    return read(generation, revision, null, query);
+    return readSession(generation, revision, null, session -> query.apply(session.connection()));
   }
 
   <T> T read(String generation, long revision, String snapshotId, Function<Connection, T> query) {
-    if (!searchPermits.tryAcquire()) {
+    return readSession(
+        generation, revision, snapshotId, session -> query.apply(session.connection()));
+  }
+
+  <T> T readSession(String generation, long revision, Function<SnapshotSession, T> query) {
+    return readSession(generation, revision, null, query);
+  }
+
+  <T> T readSession(
+      String generation, long revision, String snapshotId, Function<SnapshotSession, T> query) {
+    return executeRead(
+        generation, revision, snapshotId, searchPermits, acquireTimeoutMillis, queryThreads, query);
+  }
+
+  <T> T readFast(String generation, long revision, Function<Connection, T> query) {
+    return readFastSession(
+        generation, revision, null, session -> query.apply(session.connection()));
+  }
+
+  <T> T readFastSession(
+      String generation, long revision, String snapshotId, Function<SnapshotSession, T> query) {
+    return executeRead(
+        generation, revision, snapshotId, fastPermits, fastAcquireTimeoutMillis, 1, query);
+  }
+
+  private <T> T executeRead(
+      String generation,
+      long revision,
+      String snapshotId,
+      Semaphore permits,
+      long waitMillis,
+      int threads,
+      Function<SnapshotSession, T> query) {
+    if (!acquirePermit(permits, waitMillis)) {
       throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Kùzu 查询繁忙");
     }
     var expected = new KuzuSnapshotBuilder.Version(generation, revision);
@@ -206,13 +378,13 @@ public final class KuzuSnapshots implements AutoCloseable {
       if (snapshotId != null && !snapshot.id.equals(snapshotId)) {
         throw versionMismatch();
       }
-      connection.setMaxNumThreadForExec(1);
+      connection.setMaxNumThreadForExec(threads);
       connection.setQueryTimeout(timeoutMillis);
       KuzuCypher.run(connection, "BEGIN TRANSACTION READ ONLY");
       if (!expected.equals(KuzuSnapshotBuilder.readVersion(connection))) {
         throw versionMismatch();
       }
-      T result = query.apply(connection);
+      T result = query.apply(new SnapshotSession(connection, snapshot.capabilities, !incremental));
       KuzuCypher.run(connection, "COMMIT");
       return result;
     } catch (BusinessException ex) {
@@ -221,7 +393,19 @@ public final class KuzuSnapshots implements AutoCloseable {
       log.warn("Kuzu search failed ({})", ex.getClass().getSimpleName());
       throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Kùzu 查询失败");
     } finally {
-      searchPermits.release();
+      permits.release();
+    }
+  }
+
+  private static boolean acquirePermit(Semaphore permits, long waitMillis) {
+    if (waitMillis <= 0L) {
+      return permits.tryAcquire();
+    }
+    try {
+      return permits.tryAcquire(waitMillis, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 
@@ -229,11 +413,12 @@ public final class KuzuSnapshots implements AutoCloseable {
     var directory = KuzuSnapshotBuilder.snapshotDirectory(root, id);
     var database = KuzuSnapshotBuilder.open(directory, bufferBytes, !incremental);
     try (var connection = new Connection(database)) {
+      connection.setMaxNumThreadForExec(queryThreads);
       return new Snapshot(
           id,
           database,
           KuzuSnapshotBuilder.readVersion(connection),
-          KuzuSnapshotBuilder.hasGraphScopes(connection));
+          KuzuSnapshotBuilder.readCapabilities(connection));
     } catch (RuntimeException | LinkageError ex) {
       database.close();
       throw ex;
@@ -248,7 +433,7 @@ public final class KuzuSnapshots implements AutoCloseable {
 
   boolean hasGraphScopes() {
     synchronized (activeLock) {
-      return active != null && active.graphScopes;
+      return active != null && active.capabilities.graphScopes();
     }
   }
 
@@ -291,7 +476,11 @@ public final class KuzuSnapshots implements AutoCloseable {
         var connection = new Connection(snapshot.database)) {
       connection.setMaxNumThreadForExec(1);
       connection.setQueryTimeout(timeoutMillis);
-      KuzuDeltaApplier.apply(connection, batch, snapshot.graphScopes);
+      KuzuDeltaApplier.apply(connection, batch, snapshot.capabilities.graphScopes());
+      if (snapshot.capabilities.allReal()
+          && batch.publicWorks().values().stream().anyMatch(w -> !"REAL".equals(w.nature()))) {
+        snapshot.capabilities = snapshot.capabilities.withAllReal(false);
+      }
       snapshot.version = batch.target();
     }
   }
@@ -342,19 +531,29 @@ public final class KuzuSnapshots implements AutoCloseable {
     }
   }
 
+  record SearchHits(List<Hit> hits, boolean conjunctive) {}
+
+  record SnapshotSession(
+      Connection connection,
+      KuzuSnapshotBuilder.SnapshotCapabilities capabilities,
+      boolean readOnly) {}
+
   private static final class Snapshot implements AutoCloseable {
     private final String id;
     private final Database database;
     private volatile KuzuSnapshotBuilder.Version version;
-    private final boolean graphScopes;
+    private volatile KuzuSnapshotBuilder.SnapshotCapabilities capabilities;
     private int leases = 1;
 
     private Snapshot(
-        String id, Database database, KuzuSnapshotBuilder.Version version, boolean graphScopes) {
+        String id,
+        Database database,
+        KuzuSnapshotBuilder.Version version,
+        KuzuSnapshotBuilder.SnapshotCapabilities capabilities) {
       this.id = id;
       this.database = database;
       this.version = version;
-      this.graphScopes = graphScopes;
+      this.capabilities = capabilities;
     }
 
     private synchronized void retain() {

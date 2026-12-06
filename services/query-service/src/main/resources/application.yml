@@ -106,7 +106,9 @@ cn:
       snapshot-root: ${CN_KUZU_SNAPSHOT_ROOT:./data/kuzu}
       buffer-mib: ${CN_KUZU_BUFFER_MIB:256}
       query-timeout-ms: ${CN_KUZU_QUERY_TIMEOUT_MS:2000}
-      max-concurrent-searches: ${CN_KUZU_MAX_CONCURRENT_SEARCHES:4}
+      max-concurrent-searches: ${CN_KUZU_MAX_CONCURRENT_SEARCHES:2}
+      query-threads: ${CN_KUZU_QUERY_THREADS:0}
+      search-acquire-timeout-ms: ${CN_KUZU_SEARCH_ACQUIRE_TIMEOUT_MS:5000}
       reload-interval-ms: ${CN_KUZU_RELOAD_INTERVAL_MS:5000}
       incremental-enabled: ${CN_KUZU_INCREMENTAL_ENABLED:false}
       incremental-interval-ms: ${CN_KUZU_INCREMENTAL_INTERVAL_MS:5000}

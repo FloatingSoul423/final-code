@@ -186,6 +186,10 @@ final class KuzuVectorIndex {
   }
 
   static List<Hit> search(Connection connection, long revision, Request request) {
+    return search(connection, revision, request, false);
+  }
+
+  static List<Hit> search(Connection connection, long revision, Request request, boolean allReal) {
     var metadata = metadata(connection);
     if (metadata == null || metadata.revision() != revision) {
       throw new BusinessException(ErrorCode.VIEW_UPDATING, "当前版本的向量索引尚未发布");
@@ -194,52 +198,81 @@ final class KuzuVectorIndex {
         || metadata.dimension() != request.embedding().size()) {
       throw BusinessException.invalidArgument("向量模型或维度与当前索引不一致");
     }
+    // Kùzu 0.11 中 WITH node.id AS candidateId 后接 MATCH (w:Work {id:candidateId}) 无法下推主键索引，
+    // 在 1 亿成果库上会触发全表 HashJoin（>100s / OOM）。
+    // 拆分为「HNSW 召回有序候选 ID」+「按参数化主键点查 Work 详情」两步，凑满 limit 即止。
+    List<Candidate> candidates = new ArrayList<>();
     try (var embedding = floatList(request.embedding());
-        var candidates = new Value(request.limit() * 5L);
-        var limit = new Value((long) request.limit());
-        var nature = new Value(request.dataNature());
+        var candidateLimit = new Value(request.limit() * 5L);
         var statement =
             connection.prepare(
                 """
                 CALL QUERY_VECTOR_INDEX('WorkEmbedding','work_embedding',$embedding,$candidates)
                 YIELD node, distance
-                WITH node.id AS candidateId, distance
-                MATCH (w:Work {id:candidateId})
-                WHERE w.kind = 'PAPER' AND ($nature = 'ALL' OR w.nature = $nature)
-                RETURN w.id, w.title, w.nature, distance
-                ORDER BY distance, w.id LIMIT $limit
+                RETURN node.id, distance
+                ORDER BY distance, node.id
                 """);
         var result =
             connection.execute(
                 statement,
-                Map.of(
-                    "embedding",
-                    embedding.getValue(),
-                    "candidates",
-                    candidates,
-                    "nature",
-                    nature,
-                    "limit",
-                    limit))) {
+                Map.of("embedding", embedding.getValue(), "candidates", candidateLimit))) {
       KuzuCypher.check(result);
-      var hits = new ArrayList<Hit>();
       while (result.hasNext()) {
         try (var row = result.getNext();
             var id = row.getValue(0);
-            var title = row.getValue(1);
-            var dataNature = row.getValue(2);
-            var distance = row.getValue(3)) {
+            var distance = row.getValue(1)) {
           Number score = distance.getValue();
           if (Double.isFinite(score.doubleValue())) {
-            hits.add(
-                new Hit(
-                    id.getValue(), title.getValue(), dataNature.getValue(), score.doubleValue()));
+            candidates.add(new Candidate(id.getValue(), score.doubleValue()));
           }
         }
       }
-      return List.copyOf(hits);
     }
+    if (candidates.isEmpty()) {
+      return List.of();
+    }
+
+    boolean filterNature =
+        !"ALL".equals(request.dataNature()) && !(allReal && "REAL".equals(request.dataNature()));
+    String lookupCypher =
+        filterNature
+            ? "MATCH (w:Work {id:$id}) WHERE w.kind = 'PAPER' AND w.nature = $nature RETURN w.id, w.title, w.nature"
+            : "MATCH (w:Work {id:$id}) WHERE w.kind = 'PAPER' RETURN w.id, w.title, w.nature";
+    var hits = new ArrayList<Hit>(Math.min(request.limit(), candidates.size()));
+    try (var lookupStmt = connection.prepare(lookupCypher);
+        var natureVal = filterNature ? new Value(request.dataNature()) : null) {
+      for (Candidate candidate : candidates) {
+        if (hits.size() >= request.limit()) {
+          break;
+        }
+        try (var idVal = new Value(candidate.id());
+            var result =
+                connection.execute(
+                    lookupStmt,
+                    filterNature
+                        ? Map.of("id", idVal, "nature", natureVal)
+                        : Map.of("id", idVal))) {
+          KuzuCypher.check(result);
+          if (result.hasNext()) {
+            try (var row = result.getNext();
+                var id = row.getValue(0);
+                var title = row.getValue(1);
+                var dataNature = row.getValue(2)) {
+              hits.add(
+                  new Hit(
+                      id.getValue(),
+                      title.getValue(),
+                      dataNature.getValue(),
+                      candidate.distance()));
+            }
+          }
+        }
+      }
+    }
+    return List.copyOf(hits);
   }
+
+  private record Candidate(String id, double distance) {}
 
   static java.util.Optional<Metadata> describe(Connection connection) {
     return java.util.Optional.ofNullable(metadata(connection));

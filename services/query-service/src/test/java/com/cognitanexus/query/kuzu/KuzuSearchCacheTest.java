@@ -25,15 +25,18 @@ class KuzuSearchCacheTest {
     var all = new KuzuSearchQuery("graph", "ALL", "PAPER", null, null, 1);
     var real = new Hit("real", 1.0, "Graph", "PAPER", "REAL");
     var sample = new Hit("sample", 1.0, "Graph", "PAPER", "SIMULATED");
-    when(snapshots.search("gen", 1, "a", reality, null, 2)).thenReturn(List.of(real));
-    when(snapshots.search("gen", 1, "a", all, null, 2)).thenReturn(List.of(real, sample));
-    when(snapshots.search("gen", 2, "a", reality, null, 2)).thenReturn(List.of());
+    when(snapshots.searchWithMode("gen", 1, "a", reality, null, 2))
+        .thenReturn(new KuzuSnapshots.SearchHits(List.of(real), false));
+    when(snapshots.searchWithMode("gen", 1, "a", all, null, 2))
+        .thenReturn(new KuzuSnapshots.SearchHits(List.of(real, sample), false));
+    when(snapshots.searchWithMode("gen", 2, "a", reality, null, 2))
+        .thenReturn(new KuzuSnapshots.SearchHits(List.of(), false));
 
     assertThat(cache.search(barrier(1), "a", reality, null)).containsExactly(real);
     assertThat(cache.search(barrier(1), "a", reality, null)).containsExactly(real);
     assertThat(cache.search(barrier(1), "a", all, null)).containsExactly(real, sample);
     assertThat(cache.search(barrier(2), "a", reality, null)).isEmpty();
-    verify(snapshots, times(1)).search("gen", 1, "a", reality, null, 2);
+    verify(snapshots, times(1)).searchWithMode("gen", 1, "a", reality, null, 2);
   }
 
   @Test
@@ -44,12 +47,13 @@ class KuzuSearchCacheTest {
         new KuzuSearchCache(snapshots, new ObjectMapper(), redis, 0, Duration.ofSeconds(20));
     var query = new KuzuSearchQuery("graph", "REAL", null, null, null, 1);
     when(redis.opsForValue()).thenThrow(new RedisConnectionFailureException("test unavailable"));
-    when(snapshots.search("gen", 1, "a", query, null, 2)).thenReturn(List.of());
+    when(snapshots.searchWithMode("gen", 1, "a", query, null, 2))
+        .thenReturn(new KuzuSnapshots.SearchHits(List.of(), false));
 
     assertThat(cache.search(barrier(1), "a", query, null)).isEmpty();
     assertThat(cache.search(barrier(1), "a", query, null)).isEmpty();
     verify(redis, times(1)).opsForValue();
-    verify(snapshots, times(2)).search("gen", 1, "a", query, null, 2);
+    verify(snapshots, times(2)).searchWithMode("gen", 1, "a", query, null, 2);
   }
 
   private static BarrierSnapshot barrier(long revision) {

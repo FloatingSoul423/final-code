@@ -49,10 +49,16 @@ class KuzuSearchController {
     var barrier = guard.assertPubliclyServed();
     long revision = barrier.publishedRevision();
     var result =
-        snapshots.read(
+        snapshots.readSession(
             barrier.activeGeneration(),
             revision,
-            connection -> KuzuCitationIndex.query(connection, revision, request));
+            session ->
+                KuzuCitationIndex.query(
+                    session.connection(),
+                    revision,
+                    request,
+                    session.capabilities().allReal(),
+                    session.capabilities().citations()));
     return ApiResponse.ok(result, TraceIdHolder.current());
   }
 }

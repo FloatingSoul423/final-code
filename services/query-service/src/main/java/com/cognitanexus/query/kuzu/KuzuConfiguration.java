@@ -26,16 +26,26 @@ class KuzuConfiguration {
       @Value("${cn.query.kuzu.buffer-mib}") long bufferMiB,
       @Value("${cn.query.kuzu.query-timeout-ms}") long timeoutMillis,
       @Value("${cn.query.kuzu.max-concurrent-searches}") int maxConcurrentSearches,
-      @Value("${cn.query.kuzu.incremental-enabled:false}") boolean incremental) {
-    if (bufferMiB <= 0 || timeoutMillis <= 0 || maxConcurrentSearches <= 0) {
-      throw new IllegalArgumentException("Kuzu buffer, timeout and concurrency must be positive");
+      @Value("${cn.query.kuzu.incremental-enabled:false}") boolean incremental,
+      @Value("${cn.query.kuzu.query-threads:0}") int queryThreads,
+      @Value("${cn.query.kuzu.search-acquire-timeout-ms:2500}") long acquireTimeoutMillis) {
+    if (bufferMiB <= 0
+        || timeoutMillis <= 0
+        || maxConcurrentSearches <= 0
+        || queryThreads < 0
+        || acquireTimeoutMillis < 0) {
+      throw new IllegalArgumentException(
+          "Kuzu buffer, timeout and concurrency must be positive; threads and acquire timeout non-negative");
     }
+    int resolvedThreads = queryThreads == 0 ? KuzuSnapshots.DEFAULT_QUERY_THREADS : queryThreads;
     return new KuzuSnapshots(
         snapshotRoot,
         Math.multiplyExact(bufferMiB, 1024L * 1024L),
         timeoutMillis,
         maxConcurrentSearches,
-        incremental);
+        incremental,
+        resolvedThreads,
+        acquireTimeoutMillis);
   }
 
   @Bean

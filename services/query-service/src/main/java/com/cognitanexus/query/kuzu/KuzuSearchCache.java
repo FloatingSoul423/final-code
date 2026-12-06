@@ -2,6 +2,7 @@ package com.cognitanexus.query.kuzu;
 
 import com.cognitanexus.query.consistency.PublicBarrierGuard.BarrierSnapshot;
 import com.cognitanexus.query.kuzu.KuzuSnapshots.Hit;
+import com.cognitanexus.query.kuzu.KuzuSnapshots.SearchHits;
 import com.cognitanexus.query.platform.util.Digests;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,14 +46,27 @@ class KuzuSearchCache {
       String snapshot,
       KuzuSearchQuery query,
       KuzuSearchPageService.Cursor cursor) {
+    return searchWithMode(barrier, snapshot, query, cursor).hits();
+  }
+
+  SearchHits searchWithMode(
+      BarrierSnapshot barrier,
+      String snapshot,
+      KuzuSearchQuery query,
+      KuzuSearchPageService.Cursor cursor) {
     String generation = barrier.activeGeneration();
     long revision = barrier.publishedRevision();
     int limit = query.limit() + 1;
     String after =
-        cursor == null ? "first" : Digests.of(Double.toHexString(cursor.score()), cursor.workId());
+        cursor == null
+            ? "first"
+            : Digests.of(
+                Double.toHexString(cursor.score()),
+                cursor.workId(),
+                String.valueOf(cursor.conjunctive()));
     String key =
-        "cn:query:kuzu:bm25:v2:" + snapshot + ":" + revision + ":" + query.digest() + ":" + after;
-    List<Hit> result = localHit(key);
+        "cn:query:kuzu:bm25:v3:" + snapshot + ":" + revision + ":" + query.digest() + ":" + after;
+    SearchHits result = localHit(key);
     if (result != null) {
       return result;
     }
@@ -61,13 +75,13 @@ class KuzuSearchCache {
       remember(key, result);
       return result;
     }
-    result = snapshots.search(generation, revision, snapshot, query, cursor, limit);
+    result = snapshots.searchWithMode(generation, revision, snapshot, query, cursor, limit);
     remember(key, result);
     rememberInRedis(key, result);
     return result;
   }
 
-  private synchronized List<Hit> localHit(String key) {
+  private synchronized SearchHits localHit(String key) {
     Entry entry = local.get(key);
     if (entry == null) {
       return null;
@@ -76,20 +90,20 @@ class KuzuSearchCache {
       local.remove(key);
       return null;
     }
-    return entry.hits();
+    return entry.outcome();
   }
 
-  private synchronized void remember(String key, List<Hit> hits) {
+  private synchronized void remember(String key, SearchHits outcome) {
     if (maxEntries == 0) {
       return;
     }
-    local.put(key, new Entry(System.nanoTime(), hits));
+    local.put(key, new Entry(System.nanoTime(), outcome));
     if (local.size() > maxEntries) {
       local.pollFirstEntry();
     }
   }
 
-  private List<Hit> redisHit(String key, int limit) {
+  private SearchHits redisHit(String key, int limit) {
     if (!canUseRedis()) {
       return null;
     }
@@ -98,10 +112,11 @@ class KuzuSearchCache {
       if (payload == null || payload.length() > MAX_REDIS_JSON_LENGTH) {
         return null;
       }
-      List<Hit> hits = json.readerForListOf(Hit.class).readValue(payload);
-      if (hits == null
-          || hits.size() > limit
-          || hits.stream()
+      SearchHits outcome = json.readValue(payload, SearchHits.class);
+      if (outcome == null
+          || outcome.hits() == null
+          || outcome.hits().size() > limit
+          || outcome.hits().stream()
               .anyMatch(
                   hit ->
                       hit == null
@@ -110,7 +125,7 @@ class KuzuSearchCache {
                           || !Double.isFinite(hit.score()))) {
         return null;
       }
-      return List.copyOf(hits);
+      return new SearchHits(List.copyOf(outcome.hits()), outcome.conjunctive());
     } catch (JsonProcessingException ex) {
       return null;
     } catch (DataAccessException ex) {
@@ -121,12 +136,12 @@ class KuzuSearchCache {
     }
   }
 
-  private void rememberInRedis(String key, List<Hit> hits) {
+  private void rememberInRedis(String key, SearchHits outcome) {
     if (!canUseRedis()) {
       return;
     }
     try {
-      String payload = json.writeValueAsString(hits);
+      String payload = json.writeValueAsString(outcome);
       if (payload.length() <= MAX_REDIS_JSON_LENGTH) {
         redis.opsForValue().set(key, payload, ttl);
       }
@@ -145,5 +160,5 @@ class KuzuSearchCache {
     redisRetryAfter = System.nanoTime() + REDIS_RETRY_DELAY.toNanos();
   }
 
-  private record Entry(long cachedAt, List<Hit> hits) {}
+  private record Entry(long cachedAt, SearchHits outcome) {}
 }

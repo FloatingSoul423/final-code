@@ -34,10 +34,12 @@ class KuzuVectorSearchController {
     var barrier = guard.assertPubliclyServed();
     long revision = barrier.publishedRevision();
     var items =
-        snapshots.read(
+        snapshots.readSession(
             barrier.activeGeneration(),
             revision,
-            connection -> KuzuVectorIndex.search(connection, revision, request));
+            session ->
+                KuzuVectorIndex.search(
+                    session.connection(), revision, request, session.capabilities().allReal()));
     return ApiResponse.ok(
         new Page(revision, request.model(), request.dataNature(), items), TraceIdHolder.current());
   }

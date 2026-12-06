@@ -36,15 +36,28 @@ final class KuzuWorkLookup {
     if (bloom.definitelyAbsent(snapshot, revision, id)) {
       throw missing();
     }
-    return snapshots.read(
-        generation, revision, snapshot, connection -> find(connection, id, nature, revision));
+    return snapshots.readFastSession(
+        generation,
+        revision,
+        snapshot,
+        session -> find(session.connection(), id, nature, revision, session.capabilities()));
   }
 
   static Work find(Connection connection, String id, String nature, long revision) {
-    boolean withScopes = KuzuSnapshotBuilder.hasGraphScopes(connection);
-    boolean withYears = KuzuSnapshotBuilder.hasSearchYears(connection);
-    boolean withFullText = KuzuSnapshotBuilder.hasFullText(connection);
-    boolean withCitations = KuzuSnapshotBuilder.hasCitations(connection);
+    return find(connection, id, nature, revision, KuzuSnapshotBuilder.readCapabilities(connection));
+  }
+
+  static Work find(
+      Connection connection,
+      String id,
+      String nature,
+      long revision,
+      KuzuSnapshotBuilder.SnapshotCapabilities caps) {
+    boolean withScopes = caps.graphScopes();
+    boolean withYears = caps.searchYears();
+    boolean withFullText = caps.fullText();
+    boolean withCitations = caps.citations();
+    boolean unfiltered = "ALL".equals(nature) || (caps.allReal() && "REAL".equals(nature));
 
     StringBuilder cypher =
         new StringBuilder(
@@ -121,17 +134,23 @@ final class KuzuWorkLookup {
     Long inSiteReferenceCount = null;
     if (withCitations) {
       inSiteCitedCount =
-          countCitations(
-              connection,
-              "MATCH (c:Work)-[:Cites]->(w:Work {id:$id}) WHERE $nature = 'ALL' OR c.nature = $nature RETURN count(*)",
-              id,
-              nature);
+          unfiltered
+              ? countCitationsFast(
+                  connection, "MATCH (:Work)-[:Cites]->(w:Work {id:$id}) RETURN count(*)", id)
+              : countCitations(
+                  connection,
+                  "MATCH (c:Work)-[:Cites]->(w:Work {id:$id}) WHERE c.nature = $nature RETURN count(*)",
+                  id,
+                  nature);
       inSiteReferenceCount =
-          countCitations(
-              connection,
-              "MATCH (w:Work {id:$id})-[:Cites]->(r:Work) WHERE $nature = 'ALL' OR r.nature = $nature RETURN count(*)",
-              id,
-              nature);
+          unfiltered
+              ? countCitationsFast(
+                  connection, "MATCH (w:Work {id:$id})-[:Cites]->(:Work) RETURN count(*)", id)
+              : countCitations(
+                  connection,
+                  "MATCH (w:Work {id:$id})-[:Cites]->(r:Work) WHERE r.nature = $nature RETURN count(*)",
+                  id,
+                  nature);
     }
 
     KuzuUrlCodec.SourceLink sourceLink = KuzuUrlCodec.deriveSource(id);
@@ -182,6 +201,22 @@ final class KuzuWorkLookup {
   private static long countExactAuthors(Connection connection, String workId) {
     try (var statement =
             connection.prepare("MATCH (s:Scholar)-[:Authored]->(w:Work {id:$id}) RETURN count(*)");
+        var idVal = new Value(workId);
+        var result = connection.execute(statement, Map.of("id", idVal))) {
+      KuzuCypher.check(result);
+      if (!result.hasNext()) {
+        return 0L;
+      }
+      try (var row = result.getNext();
+          var val = row.getValue(0)) {
+        Number num = val.getValue();
+        return num.longValue();
+      }
+    }
+  }
+
+  private static long countCitationsFast(Connection connection, String cypher, String workId) {
+    try (var statement = connection.prepare(cypher);
         var idVal = new Value(workId);
         var result = connection.execute(statement, Map.of("id", idVal))) {
       KuzuCypher.check(result);

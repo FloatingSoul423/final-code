@@ -2,12 +2,21 @@ package com.cognitanexus.query.kuzu;
 
 import com.kuzudb.Connection;
 import com.kuzudb.Database;
+import com.kuzudb.KuzuList;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 /** 从同一发布版本的 Parquet 重建可独立打开的 Query 快照。 */
@@ -21,38 +30,125 @@ public final class KuzuSnapshotBuilder {
   private KuzuSnapshotBuilder() {}
 
   public static void main(String[] args) throws IOException {
-    boolean building = args.length > 0 && "build".equals(args[0]);
-    boolean publishing = args.length > 0 && "publish".equals(args[0]);
-    boolean benchmarking = args.length > 0 && "bench".equals(args[0]);
-    if (!(building && (args.length == 4 || args.length == 5))
+    String cmd = args.length > 0 ? args[0] : "";
+    boolean building = "build".equals(cmd);
+    boolean buildingTables = "build-tables".equals(cmd);
+    boolean buildingFts = "build-fts".equals(cmd);
+    boolean buildingFinalize = "build-finalize".equals(cmd);
+    boolean publishing = "publish".equals(cmd);
+    boolean benchmarking = "bench".equals(cmd);
+    if (!((building || buildingTables) && (args.length == 4 || args.length == 5))
+        && !(buildingFts && (args.length == 4 || args.length == 5))
+        && !(buildingFinalize && (args.length == 5 || args.length == 6))
         && !(publishing && args.length == 4)
-        && !(benchmarking && args.length == 3)) {
+        && !(benchmarking && (args.length == 3 || args.length == 4))) {
       throw new IllegalArgumentException(
-          "Usage: build <snapshot-root> <parquet-directory> <buffer-mib> [threads] or "
-              + "publish <snapshot-root> <snapshot-id> <buffer-mib> or "
-              + "bench <snapshot-root> <buffer-mib>");
+          "Usage: build|build-tables <snapshot-root> <parquet-directory> <buffer-mib> [threads] | "
+              + "build-fts <snapshot-root> <snapshot-id> <buffer-mib> [threads] | "
+              + "build-finalize <snapshot-root> <snapshot-id> <parquet-directory> <buffer-mib> [threads] | "
+              + "publish <snapshot-root> <snapshot-id> <buffer-mib> | "
+              + "bench <snapshot-root> <buffer-mib> [query-threads]");
     }
     Path root = Path.of(args[1]);
-    long buffer =
-        Math.multiplyExact(Long.parseLong(benchmarking ? args[2] : args[3]), 1024L * 1024L);
+    int bufIdx = benchmarking ? 2 : (buildingFinalize ? 4 : 3);
+    long buffer = Math.multiplyExact(Long.parseLong(args[bufIdx]), 1024L * 1024L);
     if (buffer <= 0) {
       throw new IllegalArgumentException("buffer-mib must be positive");
     }
-    if (building) {
+    if (building || buildingTables) {
       int threads = args.length == 5 ? Integer.parseInt(args[4]) : 1;
       if (threads < 1) {
         throw new IllegalArgumentException("threads must be positive");
       }
-      System.out.println(build(root, Path.of(args[2]), buffer, threads));
+      System.out.println(
+          building
+              ? build(root, Path.of(args[2]), buffer, threads)
+              : buildTables(root, Path.of(args[2]), buffer, threads));
+    } else if (buildingFts) {
+      int threads = args.length == 5 ? Integer.parseInt(args[4]) : 1;
+      if (threads < 1) {
+        throw new IllegalArgumentException("threads must be positive");
+      }
+      buildFts(root, args[2], buffer, threads);
+    } else if (buildingFinalize) {
+      int threads = args.length == 6 ? Integer.parseInt(args[5]) : 1;
+      if (threads < 1) {
+        throw new IllegalArgumentException("threads must be positive");
+      }
+      buildFinalize(root, args[2], Path.of(args[3]), buffer, threads);
     } else if (publishing) {
       publish(root, args[2], buffer);
     } else {
-      bench(root, buffer);
+      int queryThreads =
+          args.length == 4 ? Integer.parseInt(args[3]) : KuzuSnapshots.DEFAULT_QUERY_THREADS;
+      if (queryThreads < 1) {
+        throw new IllegalArgumentException("query-threads must be positive");
+      }
+      bench(root, buffer, queryThreads);
     }
   }
 
   static String build(Path root, Path input, long bufferBytes) throws IOException {
     return build(root, input, bufferBytes, 1);
+  }
+
+  private static String buildTables(Path root, Path input, long bufferBytes, int threads)
+      throws IOException {
+    Manifest manifest = Manifest.read(input.resolve("manifest.properties"));
+    Files.createDirectories(root);
+    String id = UUID.randomUUID().toString();
+    Path directory = Files.createDirectory(root.resolve(id));
+    try (var database = open(directory, bufferBytes, false);
+        var connection = new Connection(database)) {
+      connection.setMaxNumThreadForExec(threads);
+      long t0 = System.nanoTime();
+      copyGraphTables(connection, input, manifest);
+      long t4 = System.nanoTime();
+      reconcile(connection, manifest);
+      logPhase("RECONCILE", t4);
+      long tc = System.nanoTime();
+      KuzuCypher.run(connection, "CHECKPOINT");
+      logPhase("CHECKPOINT_TABLES", tc);
+      logPhase("TOTAL_BUILD_TABLES", t0);
+    }
+    return id;
+  }
+
+  private static void buildFts(Path root, String id, long bufferBytes, int threads) {
+    try (var database = open(snapshotDirectory(root, id), bufferBytes, false);
+        var connection = new Connection(database)) {
+      connection.setMaxNumThreadForExec(threads);
+      long t5 = System.nanoTime();
+      String ftsCols = ftsIndexColumns();
+      KuzuCypher.run(
+          connection, "CALL CREATE_FTS_INDEX('Work','" + FTS_INDEX + "',[" + ftsCols + "])");
+      logPhase("CREATE_FTS_INDEX(" + ftsCols + ")", t5);
+      long tc = System.nanoTime();
+      KuzuCypher.run(connection, "CHECKPOINT");
+      logPhase("CHECKPOINT_FTS", tc);
+    }
+  }
+
+  private static void buildFinalize(Path root, String id, Path input, long bufferBytes, int threads)
+      throws IOException {
+    Manifest manifest = Manifest.read(input.resolve("manifest.properties"));
+    try (var database = open(snapshotDirectory(root, id), bufferBytes, false);
+        var connection = new Connection(database)) {
+      connection.setMaxNumThreadForExec(threads);
+      long t0 = System.nanoTime();
+      if (manifest.embeddings() != null) {
+        long t6 = System.nanoTime();
+        boolean cacheEmbeddings = vectorCacheEmbeddings();
+        buildEmbeddings(
+            connection, input, manifest.embeddings(), manifest.revision(), cacheEmbeddings);
+        logPhase("CREATE_VECTOR_INDEX(cache=" + cacheEmbeddings + ")", t6);
+      }
+      writeProjectionMeta(connection, manifest);
+      long t7 = System.nanoTime();
+      KuzuCypher.run(connection, "CHECKPOINT");
+      logPhase("CHECKPOINT_FINALIZE", t7);
+      logPhase("TOTAL_BUILD_FINALIZE", t0);
+    }
   }
 
   private static String build(Path root, Path input, long bufferBytes, int threads)
@@ -64,39 +160,8 @@ public final class KuzuSnapshotBuilder {
     try (var database = open(directory, bufferBytes, false);
         var connection = new Connection(database)) {
       connection.setMaxNumThreadForExec(threads);
-      KuzuCypher.run(
-          connection,
-          """
-          CREATE NODE TABLE Work(
-            id STRING PRIMARY KEY, title STRING, abstract_text STRING, kind STRING, nature STRING,
-            topic_ids STRING[] DEFAULT [], organizations STRING[] DEFAULT [], publication_year INT32,
-            full_text_url_compact STRING
-          )
-          """);
-      KuzuCypher.run(connection, "CREATE NODE TABLE Scholar(id STRING PRIMARY KEY)");
-      KuzuCypher.run(connection, "CREATE REL TABLE Authored(FROM Scholar TO Work)");
-      if (manifest.citations() != null) {
-        KuzuCypher.run(connection, "CREATE REL TABLE Cites(FROM Work TO Work)");
-      }
-      String columns =
-          "id,title,abstract_text,kind,nature"
-              + (manifest.scopeColumns() ? ",topic_ids,organizations" : "")
-              + (manifest.yearColumn() ? ",publication_year" : "")
-              + (manifest.fullTextColumn() ? ",full_text_url_compact" : "");
       long t0 = System.nanoTime();
-      copy(connection, input, "Work(" + columns + ")", "works");
-      logPhase("COPY Work", t0);
-      long t1 = System.nanoTime();
-      copy(connection, input, "Scholar", "scholars");
-      logPhase("COPY Scholar", t1);
-      long t2 = System.nanoTime();
-      copy(connection, input, "Authored", "authorships");
-      logPhase("COPY Authored", t2);
-      if (manifest.citations() != null) {
-        long t3 = System.nanoTime();
-        copy(connection, input, "Cites", "citations");
-        logPhase("COPY Cites", t3);
-      }
+      copyGraphTables(connection, input, manifest);
       long t4 = System.nanoTime();
       reconcile(connection, manifest);
       logPhase("RECONCILE", t4);
@@ -112,37 +177,78 @@ public final class KuzuSnapshotBuilder {
             connection, input, manifest.embeddings(), manifest.revision(), cacheEmbeddings);
         logPhase("CREATE_VECTOR_INDEX(cache=" + cacheEmbeddings + ")", t6);
       }
-      KuzuCypher.run(
-          connection,
-          """
-          CREATE NODE TABLE ProjectionMeta(
-            id STRING PRIMARY KEY, generation STRING, revision INT64, graph_scopes BOOLEAN,
-            year_indexed BOOLEAN, citations_indexed BOOLEAN, full_text_indexed BOOLEAN
-          )
-          """);
-      KuzuCypher.run(
-          connection,
-          "CREATE (:ProjectionMeta {id: '"
-              + META_KEY
-              + "', generation: "
-              + KuzuCypher.quote(manifest.generation())
-              + ", revision: "
-              + manifest.revision()
-              + ", graph_scopes: "
-              + manifest.scopeColumns()
-              + ", year_indexed: "
-              + manifest.yearColumn()
-              + ", citations_indexed: "
-              + (manifest.citations() != null)
-              + ", full_text_indexed: "
-              + manifest.fullTextColumn()
-              + "})");
+      writeProjectionMeta(connection, manifest);
       long t7 = System.nanoTime();
       KuzuCypher.run(connection, "CHECKPOINT");
       logPhase("CHECKPOINT", t7);
       logPhase("TOTAL_BUILD", t0);
     }
     return id;
+  }
+
+  private static void copyGraphTables(Connection connection, Path input, Manifest manifest)
+      throws IOException {
+    KuzuCypher.run(
+        connection,
+        """
+        CREATE NODE TABLE Work(
+          id STRING PRIMARY KEY, title STRING, abstract_text STRING, kind STRING, nature STRING,
+          topic_ids STRING[] DEFAULT [], organizations STRING[] DEFAULT [], publication_year INT32,
+          full_text_url_compact STRING
+        )
+        """);
+    KuzuCypher.run(connection, "CREATE NODE TABLE Scholar(id STRING PRIMARY KEY)");
+    KuzuCypher.run(connection, "CREATE REL TABLE Authored(FROM Scholar TO Work)");
+    if (manifest.citations() != null) {
+      KuzuCypher.run(connection, "CREATE REL TABLE Cites(FROM Work TO Work)");
+    }
+    String columns =
+        "id,title,abstract_text,kind,nature"
+            + (manifest.scopeColumns() ? ",topic_ids,organizations" : "")
+            + (manifest.yearColumn() ? ",publication_year" : "")
+            + (manifest.fullTextColumn() ? ",full_text_url_compact" : "");
+    long t0 = System.nanoTime();
+    copy(connection, input, "Work(" + columns + ")", "works");
+    logPhase("COPY Work", t0);
+    long t1 = System.nanoTime();
+    copy(connection, input, "Scholar", "scholars");
+    logPhase("COPY Scholar", t1);
+    long t2 = System.nanoTime();
+    copy(connection, input, "Authored", "authorships");
+    logPhase("COPY Authored", t2);
+    if (manifest.citations() != null) {
+      long t3 = System.nanoTime();
+      copy(connection, input, "Cites", "citations");
+      logPhase("COPY Cites", t3);
+    }
+  }
+
+  private static void writeProjectionMeta(Connection connection, Manifest manifest) {
+    KuzuCypher.run(
+        connection,
+        """
+        CREATE NODE TABLE ProjectionMeta(
+          id STRING PRIMARY KEY, generation STRING, revision INT64, graph_scopes BOOLEAN,
+          year_indexed BOOLEAN, citations_indexed BOOLEAN, full_text_indexed BOOLEAN
+        )
+        """);
+    KuzuCypher.run(
+        connection,
+        "CREATE (:ProjectionMeta {id: '"
+            + META_KEY
+            + "', generation: "
+            + KuzuCypher.quote(manifest.generation())
+            + ", revision: "
+            + manifest.revision()
+            + ", graph_scopes: "
+            + manifest.scopeColumns()
+            + ", year_indexed: "
+            + manifest.yearColumn()
+            + ", citations_indexed: "
+            + (manifest.citations() != null)
+            + ", full_text_indexed: "
+            + manifest.fullTextColumn()
+            + "})");
   }
 
   static void publish(Path root, String id, long bufferBytes) throws IOException {
@@ -168,64 +274,38 @@ public final class KuzuSnapshotBuilder {
     }
   }
 
-  static void bench(Path root, long bufferBytes) throws IOException {
+  static void bench(Path root, long bufferBytes, int queryThreads) throws IOException {
     String id = Files.readString(root.resolve(ACTIVE)).strip();
+    String sampleWork = null;
+    String citedWork = null;
+    Version version;
     try (var database = open(snapshotDirectory(root, id), bufferBytes, true);
         var connection = new Connection(database)) {
-      connection.setMaxNumThreadForExec(1);
-      Version version = readVersion(connection);
+      connection.setMaxNumThreadForExec(queryThreads);
+      version = readVersion(connection);
+      long tCap = System.nanoTime();
+      SnapshotCapabilities caps = readCapabilities(connection);
+      double capMs = (System.nanoTime() - tCap) / 1_000_000.0;
       long works = KuzuCypher.count(connection, "MATCH (:Work)");
       long scholars = KuzuCypher.count(connection, "MATCH (:Scholar)");
       long authorships = KuzuCypher.count(connection, "MATCH (:Scholar)-[:Authored]->(:Work)");
       long citations =
-          hasCitations(connection)
-              ? KuzuCypher.count(connection, "MATCH (:Work)-[:Cites]->(:Work)")
-              : -1L;
+          caps.citations() ? KuzuCypher.count(connection, "MATCH (:Work)-[:Cites]->(:Work)") : -1L;
       System.out.printf(
-          "BENCH_COUNTS snapshot=%s generation=%s revision=%d works=%d scholars=%d authorships=%d citations=%d%n",
-          id, version.generation(), version.revision(), works, scholars, authorships, citations);
+          "BENCH_COUNTS snapshot=%s generation=%s revision=%d works=%d scholars=%d authorships=%d citations=%d allReal=%s capMs=%.2f queryThreads=%d bufferMiB=%d%n",
+          id,
+          version.generation(),
+          version.revision(),
+          works,
+          scholars,
+          authorships,
+          citations,
+          caps.allReal(),
+          capMs,
+          queryThreads,
+          bufferBytes / (1024L * 1024L));
+      logProcessMemory("AFTER_OPEN_AND_CAPS");
 
-      String[] keywords = {
-        "neural network", "graph database", "quantum", "machine learning", "cancer"
-      };
-      for (String kw : keywords) {
-        long t0 = System.nanoTime();
-        int hits = 0;
-        try (var res =
-            connection.query(
-                "CALL QUERY_FTS_INDEX('Work','"
-                    + FTS_INDEX
-                    + "',"
-                    + KuzuCypher.quote(kw)
-                    + ") RETURN node.id, score ORDER BY score DESC, node.id ASC LIMIT 20")) {
-          KuzuCypher.check(res);
-          while (res.hasNext()) {
-            res.getNext().close();
-            hits++;
-          }
-        }
-        double ms = (System.nanoTime() - t0) / 1_000_000.0;
-        System.out.printf("BENCH_BM25 kw=\"%s\" hits=%d ms=%.2f%n", kw, hits, ms);
-      }
-
-      long ty = System.nanoTime();
-      int yearHits = 0;
-      try (var res =
-          connection.query(
-              "CALL QUERY_FTS_INDEX('Work','"
-                  + FTS_INDEX
-                  + "','machine learning') WHERE node.publication_year >= 2020 AND node.publication_year <= 2025 "
-                  + "RETURN node.id, score ORDER BY score DESC, node.id ASC LIMIT 20")) {
-        KuzuCypher.check(res);
-        while (res.hasNext()) {
-          res.getNext().close();
-          yearHits++;
-        }
-      }
-      System.out.printf(
-          "BENCH_BM25_YEAR hits=%d ms=%.2f%n", yearHits, (System.nanoTime() - ty) / 1_000_000.0);
-
-      String sampleWork = null;
       try (var res = connection.query("MATCH (w:Work) RETURN w.id LIMIT 1")) {
         KuzuCypher.check(res);
         if (res.hasNext()) {
@@ -235,24 +315,7 @@ public final class KuzuSnapshotBuilder {
           }
         }
       }
-      if (sampleWork != null) {
-        long tl = System.nanoTime();
-        try (var res =
-            connection.query(
-                "MATCH (w:Work {id:"
-                    + KuzuCypher.quote(sampleWork)
-                    + "}) RETURN w.title, w.publication_year")) {
-          KuzuCypher.check(res);
-          while (res.hasNext()) {
-            res.getNext().close();
-          }
-        }
-        System.out.printf(
-            "BENCH_ID_LOOKUP id=%s ms=%.2f%n", sampleWork, (System.nanoTime() - tl) / 1_000_000.0);
-      }
-
-      if (hasCitations(connection)) {
-        String citedWork = null;
+      if (caps.citations()) {
         try (var res = connection.query("MATCH (:Work)-[:Cites]->(w:Work) RETURN w.id LIMIT 1")) {
           KuzuCypher.check(res);
           if (res.hasNext()) {
@@ -262,23 +325,7 @@ public final class KuzuSnapshotBuilder {
             }
           }
         }
-        if (citedWork != null) {
-          long tc = System.nanoTime();
-          var citRes =
-              KuzuCitationIndex.query(
-                  connection,
-                  version.revision(),
-                  new KuzuCitationIndex.Request(
-                      citedWork, KuzuCitationIndex.Direction.BOTH, 2, 10, "REAL"));
-          System.out.printf(
-              "BENCH_CITATION_TOPK id=%s nodes=%d edges=%d ms=%.2f%n",
-              citedWork,
-              citRes.nodes().size(),
-              citRes.edges().size(),
-              (System.nanoTime() - tc) / 1_000_000.0);
-        }
       }
-
       String s1 = null;
       String s2 = null;
       try (var res =
@@ -295,22 +342,259 @@ public final class KuzuSnapshotBuilder {
           }
         }
       }
-      if (s1 != null && s2 != null) {
-        long ts = System.nanoTime();
-        var sp =
-            KuzuNativeShortestPath.tryFind(
-                connection,
-                s1,
-                s2,
-                com.cognitanexus.query.graph.domain.GraphFilterCriteria.realOnly());
-        System.out.printf(
-            "BENCH_NATIVE_SHORTEST from=%s to=%s reachable=%s hops=%s ms=%.2f%n",
-            s1,
-            s2,
-            sp.map(r -> Boolean.toString(r.reachable())).orElse("fallback"),
-            sp.map(r -> String.valueOf(r.hops())).orElse("-"),
-            (System.nanoTime() - ts) / 1_000_000.0);
+      KuzuVectorIndex.Metadata vecMeta = KuzuVectorIndex.describe(connection).orElse(null);
+      List<Float> sampleVector = null;
+      if (vecMeta != null) {
+        try (var res = connection.query("MATCH (e:WorkEmbedding) RETURN e.embedding LIMIT 1")) {
+          KuzuCypher.check(res);
+          if (res.hasNext()) {
+            try (var row = res.getNext();
+                var vecVal = row.getValue(0)) {
+              KuzuList list = new KuzuList(vecVal);
+              long size = list.getListSize();
+              sampleVector = new ArrayList<>((int) size);
+              for (long i = 0; i < size; i++) {
+                try (var el = list.getListElement(i)) {
+                  Number n = el.getValue();
+                  sampleVector.add(n.floatValue());
+                }
+              }
+            }
+          }
+        }
       }
+
+      String[] keywords = {
+        "neural network",
+        "graph database",
+        "quantum",
+        "machine learning",
+        "cancer",
+        "transformer attention"
+      };
+      for (int pass = 1; pass <= 2; pass++) {
+        String phase = pass == 1 ? "COLD" : "WARM";
+        System.out.printf("=== BENCH_PASS %s (threads=%d) ===%n", phase, queryThreads);
+        connection.setMaxNumThreadForExec(queryThreads);
+        for (String kw : keywords) {
+          long t0 = System.nanoTime();
+          var query = new KuzuSearchQuery(kw, "REAL", null, null, null, 20);
+          var outcome = KuzuSnapshots.searchOnConnection(connection, query, null, 21, caps);
+          double ms = (System.nanoTime() - t0) / 1_000_000.0;
+          System.out.printf(
+              "BENCH_BM25[%s] kw=\"%s\" conjunctive=%s hits=%d ms=%.2f%n",
+              phase, kw, outcome.conjunctive(), outcome.hits().size(), ms);
+        }
+
+        long ty = System.nanoTime();
+        var yearQuery =
+            new KuzuSearchQuery("machine learning", "REAL", null, null, null, 2020, 2025, 20);
+        var yearOutcome = KuzuSnapshots.searchOnConnection(connection, yearQuery, null, 21, caps);
+        System.out.printf(
+            "BENCH_BM25_YEAR[%s] conjunctive=%s hits=%d ms=%.2f%n",
+            phase,
+            yearOutcome.conjunctive(),
+            yearOutcome.hits().size(),
+            (System.nanoTime() - ty) / 1_000_000.0);
+
+        connection.setMaxNumThreadForExec(1);
+        if (sampleWork != null) {
+          long tl = System.nanoTime();
+          var work = KuzuWorkLookup.find(connection, sampleWork, "REAL", version.revision(), caps);
+          System.out.printf(
+              "BENCH_WORK_DETAIL[%s] id=%s authors=%d cited=%s refs=%s ms=%.2f%n",
+              phase,
+              work.id(),
+              work.authorCount(),
+              work.inSiteCitedCount(),
+              work.inSiteReferenceCount(),
+              (System.nanoTime() - tl) / 1_000_000.0);
+        }
+
+        connection.setMaxNumThreadForExec(queryThreads);
+        if (citedWork != null) {
+          long tc1 = System.nanoTime();
+          var cit1 =
+              KuzuCitationIndex.query(
+                  connection,
+                  version.revision(),
+                  new KuzuCitationIndex.Request(
+                      citedWork, KuzuCitationIndex.Direction.BOTH, 1, 10, "REAL"),
+                  caps.allReal(),
+                  caps.citations());
+          System.out.printf(
+              "BENCH_CITATION_1HOP[%s] id=%s nodes=%d edges=%d truncated=%s ms=%.2f%n",
+              phase,
+              citedWork,
+              cit1.nodes().size(),
+              cit1.edges().size(),
+              cit1.truncated(),
+              (System.nanoTime() - tc1) / 1_000_000.0);
+
+          long tc2 = System.nanoTime();
+          var cit2 =
+              KuzuCitationIndex.query(
+                  connection,
+                  version.revision(),
+                  new KuzuCitationIndex.Request(
+                      citedWork, KuzuCitationIndex.Direction.BOTH, 2, 10, "REAL"),
+                  caps.allReal(),
+                  caps.citations());
+          System.out.printf(
+              "BENCH_CITATION_2HOP[%s] id=%s nodes=%d edges=%d truncated=%s ms=%.2f%n",
+              phase,
+              citedWork,
+              cit2.nodes().size(),
+              cit2.edges().size(),
+              cit2.truncated(),
+              (System.nanoTime() - tc2) / 1_000_000.0);
+        }
+
+        if (s1 != null && s2 != null) {
+          long ts = System.nanoTime();
+          var sp =
+              KuzuNativeShortestPath.tryFind(
+                  connection,
+                  s1,
+                  s2,
+                  com.cognitanexus.query.graph.domain.GraphFilterCriteria.realOnly(),
+                  caps.allReal());
+          System.out.printf(
+              "BENCH_NATIVE_SHORTEST[%s] from=%s to=%s reachable=%s hops=%s ms=%.2f%n",
+              phase,
+              s1,
+              s2,
+              sp.map(r -> Boolean.toString(r.reachable())).orElse("fallback"),
+              sp.map(r -> String.valueOf(r.hops())).orElse("-"),
+              (System.nanoTime() - ts) / 1_000_000.0);
+        }
+
+        if (vecMeta != null && sampleVector != null) {
+          long tv = System.nanoTime();
+          var vecHits =
+              KuzuVectorIndex.search(
+                  connection,
+                  version.revision(),
+                  new KuzuVectorIndex.Request(vecMeta.model(), sampleVector, "REAL", 10),
+                  caps.allReal());
+          System.out.printf(
+              "BENCH_VECTOR_HNSW[%s] model=%s hits=%d ms=%.2f%n",
+              phase, vecMeta.model(), vecHits.size(), (System.nanoTime() - tv) / 1_000_000.0);
+        }
+
+        long to = System.nanoTime();
+        var ov =
+            KuzuAnalyticsQuery.overview(
+                connection, version.generation(), version.revision(), "REAL", caps, true);
+        System.out.printf(
+            "BENCH_OVERVIEW[%s] works=%d scholars=%d authorships=%d citations=%s years=%d ms=%.2f%n",
+            phase,
+            ov.totalAchievements(),
+            ov.distinctScholars(),
+            ov.qualifiedAuthorships(),
+            ov.inSiteCitations(),
+            ov.byYear().size(),
+            (System.nanoTime() - to) / 1_000_000.0);
+
+        logProcessMemory("AFTER_PASS_" + phase);
+      }
+    }
+
+    // 并发隔离验证（关闭上面的单连接句柄后单句柄重开，严守 64 GiB 内存上限）：
+    // 2 个并发重查询槽（每槽 queryThreads 线程）+ 16 个快车道槽，4 个 BM25 + 6 个主键详情同时压入，
+    // 验证 0 次 503、0 次超时，且快车道不被重查询阻塞。
+    if (sampleWork != null) {
+      String finalSample = sampleWork;
+      String finalCited = citedWork != null ? citedWork : sampleWork;
+      try (var snapshots =
+          new KuzuSnapshots(root, bufferBytes, 30_000L, 2, false, queryThreads, 25_000L)) {
+        snapshots.refresh();
+        String snapId = snapshots.snapshotId(version.generation(), version.revision());
+        ExecutorService pool = Executors.newFixedThreadPool(10);
+        try {
+          List<Callable<String>> tasks = new ArrayList<>();
+          String[] burstKws = {
+            "neural network", "graph database", "machine learning", "transformer attention"
+          };
+          for (String kw : burstKws) {
+            tasks.add(
+                () -> {
+                  long t = System.nanoTime();
+                  var q = new KuzuSearchQuery(kw, "REAL", null, null, null, 20);
+                  var res =
+                      snapshots.searchWithMode(
+                          version.generation(), version.revision(), snapId, q, null, 21);
+                  return String.format(
+                      "HEAVY kw=\"%s\" hits=%d ms=%.2f",
+                      kw, res.hits().size(), (System.nanoTime() - t) / 1_000_000.0);
+                });
+          }
+          for (int i = 0; i < 6; i++) {
+            String target = (i % 2 == 0) ? finalSample : finalCited;
+            tasks.add(
+                () -> {
+                  long t = System.nanoTime();
+                  var w =
+                      snapshots.readFastSession(
+                          version.generation(),
+                          version.revision(),
+                          snapId,
+                          session ->
+                              KuzuWorkLookup.find(
+                                  session.connection(),
+                                  target,
+                                  "REAL",
+                                  version.revision(),
+                                  session.capabilities()));
+                  return String.format(
+                      "FAST id=%s cited=%s ms=%.2f",
+                      w.id(), w.inSiteCitedCount(), (System.nanoTime() - t) / 1_000_000.0);
+                });
+          }
+          long tb = System.nanoTime();
+          List<Future<String>> futures = pool.invokeAll(tasks);
+          int ok = 0;
+          int fail = 0;
+          for (Future<String> f : futures) {
+            try {
+              System.out.println("BENCH_CONCURRENT_10 " + f.get());
+              ok++;
+            } catch (Exception ex) {
+              System.out.println("BENCH_CONCURRENT_10 FAIL " + ex.getMessage());
+              fail++;
+            }
+          }
+          System.out.printf(
+              "BENCH_CONCURRENT_10_SUMMARY ok=%d fail=%d wallMs=%.2f%n",
+              ok, fail, (System.nanoTime() - tb) / 1_000_000.0);
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+        } finally {
+          pool.shutdownNow();
+        }
+        logProcessMemory("AFTER_CONCURRENT_10");
+      }
+    }
+  }
+
+  private static void logProcessMemory(String stage) {
+    Path procStatus = Path.of("/proc/self/status");
+    if (!Files.isReadable(procStatus)) {
+      return;
+    }
+    try {
+      String rss = "?";
+      String hwm = "?";
+      for (String line : Files.readAllLines(procStatus)) {
+        if (line.startsWith("VmRSS:")) {
+          rss = line.substring(6).strip();
+        } else if (line.startsWith("VmHWM:")) {
+          hwm = line.substring(6).strip();
+        }
+      }
+      System.out.printf("BENCH_MEM[%s] VmRSS=%s VmHWM=%s%n", stage, rss, hwm);
+    } catch (IOException ignored) {
+      // Best-effort diagnostics on Linux.
     }
   }
 
@@ -345,6 +629,83 @@ public final class KuzuSnapshotBuilder {
           var revision = row.getValue(1)) {
         return new Version(generation.getValue(), revision.getValue());
       }
+    }
+  }
+
+  static SnapshotCapabilities readCapabilities(Connection connection) {
+    Set<String> cols = new HashSet<>();
+    try (var columns = connection.query("CALL TABLE_INFO('ProjectionMeta') RETURN name")) {
+      KuzuCypher.check(columns);
+      while (columns.hasNext()) {
+        try (var row = columns.getNext();
+            var name = row.getValue(0)) {
+          cols.add(name.getValue());
+        }
+      }
+    }
+    boolean hasScopesCol = cols.contains("graph_scopes");
+    boolean hasYearsCol = cols.contains("year_indexed");
+    boolean hasCitationsCol = cols.contains("citations_indexed");
+    boolean hasFullTextCol = cols.contains("full_text_indexed");
+
+    boolean graphScopes = false;
+    boolean searchYears = false;
+    boolean citations = false;
+    boolean fullText = false;
+    List<String> selects = new ArrayList<>();
+    if (hasScopesCol) {
+      selects.add("m.graph_scopes");
+    }
+    if (hasYearsCol) {
+      selects.add("m.year_indexed");
+    }
+    if (hasCitationsCol) {
+      selects.add("m.citations_indexed");
+    }
+    if (hasFullTextCol) {
+      selects.add("m.full_text_indexed");
+    }
+    if (!selects.isEmpty()) {
+      try (var result =
+          connection.query(
+              "MATCH (m:ProjectionMeta {id:'public'}) RETURN " + String.join(", ", selects))) {
+        KuzuCypher.check(result);
+        if (result.hasNext()) {
+          try (var row = result.getNext()) {
+            int idx = 0;
+            if (hasScopesCol) {
+              try (var v = row.getValue(idx++)) {
+                graphScopes = Boolean.TRUE.equals(v.getValue());
+              }
+            }
+            if (hasYearsCol) {
+              try (var v = row.getValue(idx++)) {
+                searchYears = Boolean.TRUE.equals(v.getValue());
+              }
+            }
+            if (hasCitationsCol) {
+              try (var v = row.getValue(idx++)) {
+                citations = Boolean.TRUE.equals(v.getValue());
+              }
+            }
+            if (hasFullTextCol) {
+              try (var v = row.getValue(idx)) {
+                fullText = Boolean.TRUE.equals(v.getValue());
+              }
+            }
+          }
+        }
+      }
+    }
+    boolean allReal = isAllReal(connection);
+    return new SnapshotCapabilities(graphScopes, searchYears, citations, fullText, allReal);
+  }
+
+  static boolean isAllReal(Connection connection) {
+    try (var result =
+        connection.query("MATCH (w:Work) WHERE w.nature <> 'REAL' RETURN 1 LIMIT 1")) {
+      KuzuCypher.check(result);
+      return !result.hasNext();
     }
   }
 
@@ -490,6 +851,17 @@ public final class KuzuSnapshotBuilder {
             + ", revision:"
             + revision
             + "})");
+  }
+
+  record SnapshotCapabilities(
+      boolean graphScopes,
+      boolean searchYears,
+      boolean citations,
+      boolean fullText,
+      boolean allReal) {
+    SnapshotCapabilities withAllReal(boolean nextAllReal) {
+      return new SnapshotCapabilities(graphScopes, searchYears, citations, fullText, nextAllReal);
+    }
   }
 
   record Version(String generation, long revision) {
