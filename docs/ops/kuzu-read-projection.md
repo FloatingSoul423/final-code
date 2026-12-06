@@ -30,13 +30,36 @@ python ops/local/import-paper-parquet.py /path/to/sample_10k_v1/manifest.json \
 3. 包中的构建器支持下列命令。构建进程与 Query 进程可以分别配置缓冲区。构建成功后记录输出的 UUID。在独立实例校验迁移包时，按下表核对成果、学者和参与关系计数。
 
 ```bash
+# 常规单进程建库（适用于百万级）
 java -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
   -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
   build /path/to/snapshots /path/to/exports/export-id 256
 
+# 亿级离线三阶段分 JVM 建库（防止跨阶段 C++ 内存碎片堆积）
+# 阶段 A: 建图四表并核对行数 -> 输出 <snapshot-uuid>
 java -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
   -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
-  publish /path/to/snapshots snapshot-uuid 256
+  build-tables /path/to/snapshots /path/to/exports/export-id 143360 12
+
+# 阶段 B: 仅 title FTS 倒排
+java -Dkuzu.fts.columns=title -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
+  build-fts /path/to/snapshots <snapshot-uuid> 163840 8
+
+# 阶段 C: 238 万 HNSW 向量 + ProjectionMeta 定稿
+java -Dkuzu.vector.cacheEmbeddings=true -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
+  build-finalize /path/to/snapshots <snapshot-uuid> /path/to/exports/export-id 49152 12
+
+# 伴生嵌入式 Apache Lucene 10 索引（ADR-007，不触碰已有 projection.kuzu，1 亿篇约 7 分钟 / 16 GiB）
+java -Xms4g -Xmx12g -Dlucene.ramBufferMb=2048 -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
+  build-lucene /path/to/snapshots <snapshot-uuid> /path/to/exports/export-id 12
+
+# 独立验证（含 Kùzu FTS / HNSW / 伴生 Lucene 版本对账）并原子发布 active 指针
+java -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  -cp query-service-0.2.0.jar org.springframework.boot.loader.launch.PropertiesLauncher \
+  publish /path/to/snapshots <snapshot-uuid> 256
 ```
 
 | 分片目录 | Parquet 列序 |
@@ -52,11 +75,20 @@ java -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
 - `-Dkuzu.vector.cacheEmbeddings=true`：在 64–256 GiB 大内存建库机上构建百万级 HNSW 索引时开启嵌入缓存以显著加速（默认 `false` 保护低内存测试机）。
 - 通用构建与抽样脚本见 `ops/local/build-kuzu-parquet-from-batch.py`、`ops/local/build-kuzu-from-parquet.sh`、`ops/local/export-top-cited-for-embedding.py` 与 `ops/local/encode-paper-embeddings-mlu.py`。
 
-## 启用和回退
+## 启用、查询调优与二级回退
 
 将 `CN_KUZU_SNAPSHOT_ROOT` 指向绝对路径，设置 `CN_KUZU_ENABLED=true`。服务读进程只需目录读取权限。调用 `GET /internal/v1/maintenance/kuzu/search?q=graph` 时使用现有 Core 服务身份。快照未就绪或水位不符时返回 503。旧句柄由最后一个读取者释放，运维确认无人使用后再回收快照目录。
 
-正式数据盘按单代 Kùzu 规划。首次用空目录构建并核对水位。重建时可在另一目录所在的独立盘或独立节点构建，或安排维护窗口释放当前快照后再构建。维护窗口使用 PostgreSQL 回退，已核验的 Parquet 和权威库保留可重建能力。回退时停用 `CN_KUZU_ENABLED` 前先将合作网络切回 `POSTGRES_ONLY`。
+**亿级只读查询推荐调优参数（见 ADR-006 / ADR-007）**：
+- `CN_KUZU_LUCENE_ENABLED=true`：开启伴生嵌入式 Lucene 10 索引（需快照目录含同版本 `lucene/`；若缺失或版本不匹配自动安全降级至 Kùzu FTS）；启动 JVM 推荐附带 `--add-modules jdk.incubator.vector` 以启用 Panama AVX-512 向量化。
+- `CN_KUZU_BUFFER_MIB`：64 GiB 主机推荐 `24576`（24 GiB，配合 `-Xmx4g` 为 OS 与其他服务留足冗余）；128 GiB 主机推荐 `65536–81920`。
+- `CN_KUZU_QUERY_THREADS=0`（默认自动取 `min(8, CPU)`）、`CN_KUZU_MAX_CONCURRENT_SEARCHES=2`（重查询槽；快车道详情与向量元数据独立使用 32+ 信号量不被阻塞）、`CN_KUZU_SEARCH_ACQUIRE_TIMEOUT_MS=5000`、`CN_KUZU_QUERY_TIMEOUT_MS=15000`（1 亿库 Kùzu 回退时防热门泛词误超时）。
+
+**二级一键回退**：
+1. 停用 Lucene、退回 Kùzu FTS：设置 `CN_KUZU_LUCENE_ENABLED=false` 重启即可；
+2. 停用 Kùzu、退回 PostgreSQL：先将 `CN_QUERY_GRAPH_QUERY_MODE` 切回 `POSTGRES_ONLY`，再停用 `CN_KUZU_ENABLED=false`。
+
+正式数据盘按单代 Kùzu + Lucene 规划（1 亿真库合计 `261 GiB`）。首次用空目录构建并核对水位。重建时可在另一目录所在的独立盘或独立节点构建，或安排维护窗口释放当前快照后再构建。维护窗口使用 PostgreSQL 回退，已核验的 Parquet 和权威库保留可重建能力。
 
 ## 增量与合作网络
 

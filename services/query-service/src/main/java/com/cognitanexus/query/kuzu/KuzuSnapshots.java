@@ -36,12 +36,21 @@ public final class KuzuSnapshots implements AutoCloseable {
   private final Semaphore searchPermits;
   private final Semaphore fastPermits;
   private final boolean incremental;
+  private final boolean luceneEnabled;
   private final Object activeLock = new Object();
   private Snapshot active;
   private boolean closed;
 
   public KuzuSnapshots(Path root, long bufferBytes, long timeoutMillis, int maxConcurrentSearches) {
-    this(root, bufferBytes, timeoutMillis, maxConcurrentSearches, false, DEFAULT_QUERY_THREADS, 0L);
+    this(
+        root,
+        bufferBytes,
+        timeoutMillis,
+        maxConcurrentSearches,
+        false,
+        DEFAULT_QUERY_THREADS,
+        0L,
+        false);
   }
 
   KuzuSnapshots(
@@ -57,7 +66,8 @@ public final class KuzuSnapshots implements AutoCloseable {
         maxConcurrentSearches,
         incremental,
         DEFAULT_QUERY_THREADS,
-        0L);
+        0L,
+        false);
   }
 
   KuzuSnapshots(
@@ -68,6 +78,26 @@ public final class KuzuSnapshots implements AutoCloseable {
       boolean incremental,
       int queryThreads,
       long acquireTimeoutMillis) {
+    this(
+        root,
+        bufferBytes,
+        timeoutMillis,
+        maxConcurrentSearches,
+        incremental,
+        queryThreads,
+        acquireTimeoutMillis,
+        false);
+  }
+
+  KuzuSnapshots(
+      Path root,
+      long bufferBytes,
+      long timeoutMillis,
+      int maxConcurrentSearches,
+      boolean incremental,
+      int queryThreads,
+      long acquireTimeoutMillis,
+      boolean luceneEnabled) {
     this.root = root;
     this.bufferBytes = bufferBytes;
     this.timeoutMillis = timeoutMillis;
@@ -76,8 +106,9 @@ public final class KuzuSnapshots implements AutoCloseable {
     this.fastAcquireTimeoutMillis =
         acquireTimeoutMillis > 0L ? Math.min(acquireTimeoutMillis, 2000L) : 500L;
     this.searchPermits = new Semaphore(maxConcurrentSearches, true);
-    this.fastPermits = new Semaphore(Math.max(16, maxConcurrentSearches * 4), true);
+    this.fastPermits = new Semaphore(Math.max(32, maxConcurrentSearches * 8), true);
     this.incremental = incremental;
+    this.luceneEnabled = luceneEnabled;
   }
 
   @Scheduled(fixedDelayString = "${cn.query.kuzu.reload-interval-ms:5000}")
@@ -126,6 +157,19 @@ public final class KuzuSnapshots implements AutoCloseable {
       KuzuSearchQuery query,
       KuzuSearchPageService.Cursor cursor,
       int limit) {
+    if (luceneEnabled) {
+      var expected = new KuzuSnapshotBuilder.Version(generation, revision);
+      try (var pinned = acquire(expected)) {
+        if (snapshot != null && !pinned.id.equals(snapshot)) {
+          throw versionMismatch();
+        }
+        if (pinned.luceneUsable
+            && pinned.lucene != null
+            && pinned.lucene.matchesVersion(expected)) {
+          return pinned.lucene.search(query, cursor, limit);
+        }
+      }
+    }
     return readSession(
         generation,
         revision,
@@ -414,11 +458,11 @@ public final class KuzuSnapshots implements AutoCloseable {
     var database = KuzuSnapshotBuilder.open(directory, bufferBytes, !incremental);
     try (var connection = new Connection(database)) {
       connection.setMaxNumThreadForExec(queryThreads);
-      return new Snapshot(
-          id,
-          database,
-          KuzuSnapshotBuilder.readVersion(connection),
-          KuzuSnapshotBuilder.readCapabilities(connection));
+      var version = KuzuSnapshotBuilder.readVersion(connection);
+      var capabilities = KuzuSnapshotBuilder.readCapabilities(connection);
+      LuceneWorkIndex lucene =
+          luceneEnabled ? LuceneWorkIndex.tryOpen(directory, version, incremental) : null;
+      return new Snapshot(id, database, version, capabilities, lucene);
     } catch (RuntimeException | LinkageError ex) {
       database.close();
       throw ex;
@@ -434,6 +478,12 @@ public final class KuzuSnapshots implements AutoCloseable {
   boolean hasGraphScopes() {
     synchronized (activeLock) {
       return active != null && active.capabilities.graphScopes();
+    }
+  }
+
+  boolean isLuceneActive() {
+    synchronized (activeLock) {
+      return luceneEnabled && active != null && active.luceneUsable && active.lucene != null;
     }
   }
 
@@ -480,6 +530,18 @@ public final class KuzuSnapshots implements AutoCloseable {
       if (snapshot.capabilities.allReal()
           && batch.publicWorks().values().stream().anyMatch(w -> !"REAL".equals(w.nature()))) {
         snapshot.capabilities = snapshot.capabilities.withAllReal(false);
+      }
+      if (snapshot.luceneUsable && snapshot.lucene != null) {
+        try {
+          snapshot.lucene.applyDelta(batch);
+        } catch (IOException | RuntimeException ex) {
+          log.warn(
+              "Companion Lucene delta replay failed at {}, falling back to Kuzu FTS for snapshot {}: {}",
+              batch.target(),
+              snapshot.id,
+              ex.getMessage());
+          snapshot.luceneUsable = false;
+        }
       }
       snapshot.version = batch.target();
     }
@@ -531,7 +593,11 @@ public final class KuzuSnapshots implements AutoCloseable {
     }
   }
 
-  record SearchHits(List<Hit> hits, boolean conjunctive) {}
+  record SearchHits(List<Hit> hits, boolean conjunctive, List<Integer> docIds) {
+    SearchHits(List<Hit> hits, boolean conjunctive) {
+      this(hits, conjunctive, List.of());
+    }
+  }
 
   record SnapshotSession(
       Connection connection,
@@ -541,6 +607,8 @@ public final class KuzuSnapshots implements AutoCloseable {
   private static final class Snapshot implements AutoCloseable {
     private final String id;
     private final Database database;
+    private final LuceneWorkIndex lucene;
+    private volatile boolean luceneUsable;
     private volatile KuzuSnapshotBuilder.Version version;
     private volatile KuzuSnapshotBuilder.SnapshotCapabilities capabilities;
     private int leases = 1;
@@ -549,11 +617,14 @@ public final class KuzuSnapshots implements AutoCloseable {
         String id,
         Database database,
         KuzuSnapshotBuilder.Version version,
-        KuzuSnapshotBuilder.SnapshotCapabilities capabilities) {
+        KuzuSnapshotBuilder.SnapshotCapabilities capabilities,
+        LuceneWorkIndex lucene) {
       this.id = id;
       this.database = database;
       this.version = version;
       this.capabilities = capabilities;
+      this.lucene = lucene;
+      this.luceneUsable = lucene != null;
     }
 
     private synchronized void retain() {
@@ -563,6 +634,9 @@ public final class KuzuSnapshots implements AutoCloseable {
     @Override
     public synchronized void close() {
       if (--leases == 0) {
+        if (lucene != null) {
+          lucene.close();
+        }
         database.close();
       }
     }

@@ -35,22 +35,38 @@ public final class KuzuSnapshotBuilder {
     boolean buildingTables = "build-tables".equals(cmd);
     boolean buildingFts = "build-fts".equals(cmd);
     boolean buildingFinalize = "build-finalize".equals(cmd);
+    boolean buildingLucene = "build-lucene".equals(cmd);
     boolean publishing = "publish".equals(cmd);
     boolean benchmarking = "bench".equals(cmd);
+    boolean benchmarkingLucene = "bench-lucene".equals(cmd);
     if (!((building || buildingTables) && (args.length == 4 || args.length == 5))
         && !(buildingFts && (args.length == 4 || args.length == 5))
         && !(buildingFinalize && (args.length == 5 || args.length == 6))
+        && !(buildingLucene && (args.length == 4 || args.length == 5))
         && !(publishing && args.length == 4)
-        && !(benchmarking && (args.length == 3 || args.length == 4))) {
+        && !((benchmarking || benchmarkingLucene) && (args.length == 3 || args.length == 4))) {
       throw new IllegalArgumentException(
           "Usage: build|build-tables <snapshot-root> <parquet-directory> <buffer-mib> [threads] | "
               + "build-fts <snapshot-root> <snapshot-id> <buffer-mib> [threads] | "
               + "build-finalize <snapshot-root> <snapshot-id> <parquet-directory> <buffer-mib> [threads] | "
+              + "build-lucene <snapshot-root> <snapshot-id> <parquet-directory> [threads] | "
               + "publish <snapshot-root> <snapshot-id> <buffer-mib> | "
-              + "bench <snapshot-root> <buffer-mib> [query-threads]");
+              + "bench|bench-lucene <snapshot-root> <buffer-mib> [query-threads]");
     }
     Path root = Path.of(args[1]);
-    int bufIdx = benchmarking ? 2 : (buildingFinalize ? 4 : 3);
+    if (buildingLucene) {
+      int threads =
+          args.length == 5
+              ? Integer.parseInt(args[4])
+              : Math.max(1, Math.min(12, Runtime.getRuntime().availableProcessors()));
+      if (threads < 1) {
+        throw new IllegalArgumentException("threads must be positive");
+      }
+      long docs = buildLucene(root, args[2], Path.of(args[3]), threads);
+      System.out.println("LUCENE_BUILT snapshot=" + args[2] + " docs=" + docs);
+      return;
+    }
+    int bufIdx = (benchmarking || benchmarkingLucene) ? 2 : (buildingFinalize ? 4 : 3);
     long buffer = Math.multiplyExact(Long.parseLong(args[bufIdx]), 1024L * 1024L);
     if (buffer <= 0) {
       throw new IllegalArgumentException("buffer-mib must be positive");
@@ -78,6 +94,13 @@ public final class KuzuSnapshotBuilder {
       buildFinalize(root, args[2], Path.of(args[3]), buffer, threads);
     } else if (publishing) {
       publish(root, args[2], buffer);
+    } else if (benchmarkingLucene) {
+      int queryThreads =
+          args.length == 4 ? Integer.parseInt(args[3]) : KuzuSnapshots.DEFAULT_QUERY_THREADS;
+      if (queryThreads < 1) {
+        throw new IllegalArgumentException("query-threads must be positive");
+      }
+      benchLucene(root, buffer, queryThreads);
     } else {
       int queryThreads =
           args.length == 4 ? Integer.parseInt(args[3]) : KuzuSnapshots.DEFAULT_QUERY_THREADS;
@@ -251,16 +274,43 @@ public final class KuzuSnapshotBuilder {
             + "})");
   }
 
+  static long buildLucene(Path root, String id, Path parquetDir, int threads) throws IOException {
+    Manifest manifest = Manifest.read(parquetDir.resolve("manifest.properties"));
+    Path directory = snapshotDirectory(root, id);
+    Version expected = new Version(manifest.generation(), manifest.revision());
+    // 只读核验同目录 projection.kuzu 版本与 manifest 严格一致，绝不修改原图库文件。
+    try (var database = open(directory, 256L * 1024L * 1024L, true);
+        var connection = new Connection(database)) {
+      Version actual = readVersion(connection);
+      if (!expected.equals(actual)) {
+        throw new IllegalStateException(
+            "Kuzu snapshot version " + actual + " differs from Parquet manifest " + expected);
+      }
+    }
+    return LuceneWorkIndex.buildFromParquet(
+        directory,
+        parquetDir,
+        expected,
+        manifest.works(),
+        manifest.scopeColumns(),
+        manifest.yearColumn(),
+        manifest.fullTextColumn(),
+        threads);
+  }
+
   static void publish(Path root, String id, long bufferBytes) throws IOException {
     // 先独立验证已关闭的快照，再写指针。失败目录留给运维核查，不影响当前活动版本。
-    try (var database = open(snapshotDirectory(root, id), bufferBytes, true);
+    Path dir = snapshotDirectory(root, id);
+    Version version;
+    try (var database = open(dir, bufferBytes, true);
         var connection = new Connection(database)) {
-      readVersion(connection);
+      version = readVersion(connection);
       KuzuCypher.run(
           connection,
           "CALL QUERY_FTS_INDEX('Work','" + FTS_INDEX + "','verification') RETURN node.id LIMIT 1");
       KuzuVectorIndex.verify(connection);
     }
+    LuceneWorkIndex.verify(dir, version);
     Path temporary = Files.createTempFile(root, "active-", ".tmp");
     try {
       Files.writeString(temporary, id + "\n");
@@ -575,6 +625,276 @@ public final class KuzuSnapshotBuilder {
         logProcessMemory("AFTER_CONCURRENT_10");
       }
     }
+  }
+
+  static void benchLucene(Path root, long bufferBytes, int queryThreads) throws IOException {
+    String id = Files.readString(root.resolve(ACTIVE)).strip();
+    try (var snapshots =
+        new KuzuSnapshots(root, bufferBytes, 30_000L, 2, false, queryThreads, 25_000L, true)) {
+      snapshots.refresh();
+      Version version = snapshots.currentVersion().orElseThrow();
+      String snapId = snapshots.snapshotId(version.generation(), version.revision());
+      System.out.printf(
+          "BENCH_LUCENE_INIT snapshot=%s generation=%s revision=%d luceneActive=%s bufferMiB=%d queryThreads=%d%n",
+          snapId,
+          version.generation(),
+          version.revision(),
+          snapshots.isLuceneActive(),
+          bufferBytes / (1024L * 1024L),
+          queryThreads);
+      if (!snapshots.isLuceneActive()) {
+        throw new IllegalStateException("Companion Lucene index is not active for " + snapId);
+      }
+      logProcessMemory("LUCENE_AFTER_OPEN");
+
+      String sampleWork =
+          snapshots.readFast(
+              version.generation(),
+              version.revision(),
+              conn -> {
+                try (var res = conn.query("MATCH (w:Work) RETURN w.id LIMIT 1")) {
+                  KuzuCypher.check(res);
+                  if (!res.hasNext()) {
+                    return null;
+                  }
+                  try (var row = res.getNext();
+                      var v = row.getValue(0)) {
+                    return (String) v.getValue();
+                  }
+                }
+              });
+      String citedWork =
+          snapshots.readFast(
+              version.generation(),
+              version.revision(),
+              conn -> {
+                try (var res = conn.query("MATCH (:Work)-[:Cites]->(w:Work) RETURN w.id LIMIT 1")) {
+                  KuzuCypher.check(res);
+                  if (!res.hasNext()) {
+                    return null;
+                  }
+                  try (var row = res.getNext();
+                      var v = row.getValue(0)) {
+                    return (String) v.getValue();
+                  }
+                }
+              });
+
+      String[] keywords = {
+        "neural network",
+        "graph database",
+        "quantum",
+        "machine learning",
+        "cancer",
+        "transformer attention"
+      };
+      for (int pass = 1; pass <= 2; pass++) {
+        String phase = pass == 1 ? "COLD" : "WARM";
+        System.out.printf("=== BENCH_LUCENE_PASS %s ===%n", phase);
+        for (String kw : keywords) {
+          long t0 = System.nanoTime();
+          var q = new KuzuSearchQuery(kw, "REAL", null, null, null, 20);
+          var out =
+              snapshots.searchWithMode(
+                  version.generation(), version.revision(), snapId, q, null, 21);
+          double ms = (System.nanoTime() - t0) / 1_000_000.0;
+          System.out.printf(
+              "BENCH_LUCENE_BM25[%s] kw=\"%s\" conjunctive=%s hits=%d ms=%.2f%n",
+              phase, kw, out.conjunctive(), out.hits().size(), ms);
+        }
+
+        long ty = System.nanoTime();
+        var yq = new KuzuSearchQuery("machine learning", "REAL", null, null, null, 2020, 2025, 20);
+        var yout =
+            snapshots.searchWithMode(
+                version.generation(), version.revision(), snapId, yq, null, 21);
+        System.out.printf(
+            "BENCH_LUCENE_YEAR[%s] conjunctive=%s hits=%d ms=%.2f%n",
+            phase, yout.conjunctive(), yout.hits().size(), (System.nanoTime() - ty) / 1_000_000.0);
+
+        // Verify page 1 -> page 2 searchAfter pagination latency
+        if (yout.hits().size() > 20 && yout.docIds().size() >= 20) {
+          var lastHit = yout.hits().get(19);
+          var cursor =
+              new KuzuSearchPageService.Cursor(
+                  "bench",
+                  lastHit.score(),
+                  lastHit.id(),
+                  yout.conjunctive(),
+                  yout.docIds().get(19));
+          long tp2 = System.nanoTime();
+          var page2 =
+              snapshots.searchWithMode(
+                  version.generation(), version.revision(), snapId, yq, cursor, 21);
+          System.out.printf(
+              "BENCH_LUCENE_PAGE2[%s] hits=%d ms=%.2f%n",
+              phase, page2.hits().size(), (System.nanoTime() - tp2) / 1_000_000.0);
+        }
+        logProcessMemory("LUCENE_AFTER_" + phase);
+      }
+
+      // 100 并发混合压测（100 个并发线程发出 500 条请求：80% 多样化未缓存 Lucene 检索/年份筛选 + 20% Kùzu 详情点查）
+      String[] diverseQueries = {
+        "neural network",
+        "graph database",
+        "quantum computing",
+        "machine learning",
+        "breast cancer",
+        "transformer attention",
+        "protein folding",
+        "climate change",
+        "reinforcement learning",
+        "single cell rna",
+        "black hole",
+        "battery lithium",
+        "natural language processing",
+        "computer vision",
+        "distributed systems",
+        "gene editing crispr",
+        "solar cell perovskite",
+        "autonomous driving",
+        "federated learning",
+        "large language model",
+        "deep learning medical",
+        "blockchain consensus",
+        "robotics manipulation",
+        "drug discovery",
+        "semiconductor silicon"
+      };
+      int vus = 100;
+      runMixedLoad(
+          "100VU_COLD_BURST",
+          snapshots,
+          version,
+          snapId,
+          diverseQueries,
+          sampleWork,
+          citedWork,
+          vus,
+          500);
+      runMixedLoad(
+          "100VU_STEADY",
+          snapshots,
+          version,
+          snapId,
+          diverseQueries,
+          sampleWork,
+          citedWork,
+          vus,
+          1000);
+      logProcessMemory("LUCENE_AFTER_100VU");
+    }
+  }
+
+  private static void runMixedLoad(
+      String label,
+      KuzuSnapshots snapshots,
+      Version version,
+      String snapId,
+      String[] diverseQueries,
+      String sampleWork,
+      String citedWork,
+      int vus,
+      int totalRequests)
+      throws IOException {
+    ExecutorService pool = Executors.newFixedThreadPool(vus);
+    List<Double> searchLatencies = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Double> detailLatencies = java.util.Collections.synchronizedList(new ArrayList<>());
+    java.util.concurrent.atomic.AtomicInteger errors =
+        new java.util.concurrent.atomic.AtomicInteger();
+    try {
+      List<Callable<Void>> tasks = new ArrayList<>(totalRequests);
+      for (int i = 0; i < totalRequests; i++) {
+        final int idx = i;
+        if (idx % 5 == 4 && sampleWork != null) {
+          final String targetId = (idx % 10 == 4 && citedWork != null) ? citedWork : sampleWork;
+          tasks.add(
+              () -> {
+                long t0 = System.nanoTime();
+                try {
+                  snapshots.readFastSession(
+                      version.generation(),
+                      version.revision(),
+                      snapId,
+                      session ->
+                          KuzuWorkLookup.find(
+                              session.connection(),
+                              targetId,
+                              "REAL",
+                              version.revision(),
+                              session.capabilities()));
+                  detailLatencies.add((System.nanoTime() - t0) / 1_000_000.0);
+                } catch (RuntimeException ex) {
+                  errors.incrementAndGet();
+                }
+                return null;
+              });
+        } else {
+          final String kw = diverseQueries[idx % diverseQueries.length];
+          final boolean withYear = (idx % 3 == 0);
+          tasks.add(
+              () -> {
+                long t0 = System.nanoTime();
+                try {
+                  var q =
+                      withYear
+                          ? new KuzuSearchQuery(kw, "REAL", null, null, null, 2018, 2025, 20)
+                          : new KuzuSearchQuery(kw, "REAL", null, null, null, 20);
+                  snapshots.searchWithMode(
+                      version.generation(), version.revision(), snapId, q, null, 21);
+                  searchLatencies.add((System.nanoTime() - t0) / 1_000_000.0);
+                } catch (RuntimeException ex) {
+                  errors.incrementAndGet();
+                }
+                return null;
+              });
+        }
+      }
+      long tb = System.nanoTime();
+      for (Future<Void> f : pool.invokeAll(tasks)) {
+        f.get();
+      }
+      double wallSec = (System.nanoTime() - tb) / 1_000_000_000.0;
+      double rps = totalRequests / Math.max(wallSec, 0.001);
+      printPercentiles("BENCH_" + label + "_LUCENE_SEARCH", searchLatencies);
+      printPercentiles("BENCH_" + label + "_KUZU_DETAIL", detailLatencies);
+      System.out.printf(
+          "BENCH_%s_SUMMARY vus=%d requests=%d errors=%d errorRate=%.4f%% wallSec=%.2f rps=%.1f%n",
+          label,
+          vus,
+          totalRequests,
+          errors.get(),
+          100.0 * errors.get() / totalRequests,
+          wallSec,
+          rps);
+    } catch (Exception ex) {
+      throw new IOException(label + " mixed benchmark failed", ex);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private static void printPercentiles(String label, List<Double> samples) {
+    if (samples.isEmpty()) {
+      System.out.printf("%s count=0%n", label);
+      return;
+    }
+    List<Double> sorted = new ArrayList<>(samples);
+    sorted.sort(Double::compareTo);
+    System.out.printf(
+        "%s count=%d p50=%.2f p95=%.2f p99=%.2f max=%.2f%n",
+        label,
+        sorted.size(),
+        percentile(sorted, 0.50),
+        percentile(sorted, 0.95),
+        percentile(sorted, 0.99),
+        sorted.getLast());
+  }
+
+  private static double percentile(List<Double> sorted, double q) {
+    int idx = (int) Math.ceil(q * sorted.size()) - 1;
+    idx = Math.max(0, Math.min(sorted.size() - 1, idx));
+    return sorted.get(idx);
   }
 
   private static void logProcessMemory(String stage) {

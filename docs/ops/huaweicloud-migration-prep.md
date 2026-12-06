@@ -1,16 +1,45 @@
-# 华为云迁移准备：PostgreSQL 权威数据 + Neo4j 图投影
+# 华为云部署与迁移准备
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | **准备稿（Prepared，未在华为云上执行任何操作）** |
-| 日期 | 2026-11-25 |
-| 依据 | [ADR-005](../architecture/ADR-005-neo4j-graph-projection.md)、架构设计说明书 §12、AGENTS.md §5、SRS 容量目标（500 万条成果） |
-| 适用范围 | `query_db` 的图投影迁移；`core_db` / `ingestion_db` 的迁移沿用既有 PostgreSQL 备份恢复流程 |
-| 明确不做 | 本文件不创建云资源、不修改 DNS/安全组、不执行生产备份恢复、不宣称任何性能或 RTO 已达标 |
+| 状态 | **准备稿（Prepared，尚未在华为云下单部署或执行云上压测）** |
+| 更新日期 | 2026-12-06（原 Neo4j 准备稿为 2026-11-25，保留作对照/回退） |
+| 依据 | [ADR-006](../architecture/ADR-006-kuzu-read-projection.md)、[ADR-007](../architecture/ADR-007-embedded-lucene-search-index.md)、[ADR-005](../architecture/ADR-005-neo4j-graph-projection.md)、AGENTS.md §5 |
+| 适用范围 | 1 亿实库单机华为云高性价比部署（主推）及历史 PostgreSQL + Neo4j 对照/回退方案 |
+| 明确不做 | 本文件不创建云资源、不修改 DNS/安全组、不宣称云上压测或 RTO 已通过 |
 
-> **一句话边界**：PostgreSQL 是唯一事实权威；Neo4j 是**可全量重建**的读投影。迁移的第一目标
-> 是「权威数据完整、可回滚」，第二目标才是「图查询更快」。任何一步失败都可以退回 PG 查询，
-> 不靠图库里的数据救场。
+> **一句话边界**：PostgreSQL 仍是唯一业务事实权威；Kùzu（`245 GiB`）与伴生嵌入式 Lucene 10（`16 GiB`）均为**可离线全量重建的只读读投影**。任何故障均可逐级回退（Lucene → Kùzu FTS → PostgreSQL）。
+
+---
+
+## 0. 当前主推方案（2026-12-06）：单机挂载预构建 1 亿实库（1 周按需部署）
+
+核心原则：**全量 1 亿库建索引在离线 256 GiB 节点完成，华为云 ECS 只承担在线只读查询、业务服务与轻量 CPU AI 辅助**，省去云上建库高内存成本与独立 RDS/ES 集群费用。
+
+### 0.1 推荐规格与 1 周（168 小时，华北-北京四按需）预算对照
+
+| 定位 | 实例规格（x86 第 9 代独享 CPU） | 存储搭配（均勾选随实例释放） | 168h 固定费估算 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **高性价比全能推荐（卡 ~¥1,720）** | **`c9.8xlarge.4`**（32 vCPU / 128 GiB，Intel 3.1+ GHz DDR5） | `60G` 系统盘 + `400G 极速型 SSD`（Kùzu+Lucene）+ `200G 通用型 SSD`（Ollama/OCR/PG） | **`~¥1,722`**（余 ~¥278 给流量与安全垫） | 32 核硬隔离：Kùzu + Lucene + Ollama `qwen2.5:7b` + RapidOCR 并发互不干扰，单核主频最高 |
+| **省钱高并发版（卡 ~¥1,273–1,489）** | **`ac9s.8xlarge.4`**（32 vCPU / 128 GiB，AMD 9 代独享，睿频 3.4 GHz） | `60G` 系统盘 + `600G 通用型 SSD`（或 `400G 极速 + 200G 通用`） | **`~¥1,273 – ¥1,489`** | 开启 Lucene 后 BM25 不再吃大 CPU，性价比最高 |
+| **经济 16 核版（卡 ~¥1,161–1,302）** | **`am9.4xlarge.8`**（16 vCPU / 128 GiB，AMD 9 代 DDR5） | `60G` 系统盘 + `400G–600G 极速型 SSD` | **`~¥1,161 – ¥1,302`** | 预算最宽松；高并发压测期间错峰跑 Ollama |
+
+*(价格为 2026-12-06 华北-北京四控制台实查按需参考价，下单以官网价格计算器为准；EIP 选全动态 BGP 按流量计费 `¥0.80/GB`，公网入方向免费。)*
+
+### 0.2 数据迁移与进程资源配额
+
+1. **免 OBS 零流量费迁移**：利用华为云 **EIP 入方向流量免费（`¥0/GB`）** 规则，在华为云 ECS 上直接 `rsync -avP`（不加 `-z`）从离线节点拉取已验证的 `<snapshot-uuid>/`（`projection.kuzu` `245 GiB` + `lucene/` `16 GiB`）与 `active` 指针。
+2. **128 GiB 主机推荐配额**：
+   - `query-service`：`-Xms1g -Xmx4g --add-modules jdk.incubator.vector`，`CN_KUZU_BUFFER_MIB=65536`（64 GiB）、`CN_KUZU_LUCENE_ENABLED=true`、`CN_KUZU_QUERY_THREADS=8`、`CN_KUZU_MAX_CONCURRENT_SEARCHES=2`、`CN_KUZU_QUERY_TIMEOUT_MS=15000`；
+   - `Ollama (qwen2.5:7b)`：`OLLAMA_NUM_THREAD=8`、`OLLAMA_KEEP_ALIVE=10m`（约 `6–8 GiB`）；
+   - `RapidOCR`（PP-OCRv4 ONNX）+ `FastEmbed`（`bge-small-en-v1.5`）：共约 `1.5–2 GiB`；
+   - PostgreSQL 16 + 双 Redis + `core`/`ingestion` + Nginx：共约 `10–12 GiB`；
+   - OS Page Cache（加速 Lucene `MMapDirectory` 与热盘页）及安全冗余：**`~35–40 GiB`**。
+3. **压测与释放规范**：压测时在同可用区临时开 2–3 小时 `4C8G` 按需机走 VPC 内网运行 `k6` / `bench-lucene`，避免公网流量与延迟抖动；演示/验收结束后立即**彻底删除 ECS、数据盘与 EIP**（仅关机不删云盘会继续扣费）。
+
+---
+
+> **以下第 1–8 节为 2026-11-25 历史准备稿（PostgreSQL + Neo4j / GES 路线，对应 ADR-005）**，当前仅作历史对照与 PG/Neo4j 回退流程留档，不再作为首选云拓扑。
 
 ---
 

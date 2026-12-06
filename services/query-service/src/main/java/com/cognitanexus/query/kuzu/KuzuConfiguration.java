@@ -28,7 +28,8 @@ class KuzuConfiguration {
       @Value("${cn.query.kuzu.max-concurrent-searches}") int maxConcurrentSearches,
       @Value("${cn.query.kuzu.incremental-enabled:false}") boolean incremental,
       @Value("${cn.query.kuzu.query-threads:0}") int queryThreads,
-      @Value("${cn.query.kuzu.search-acquire-timeout-ms:2500}") long acquireTimeoutMillis) {
+      @Value("${cn.query.kuzu.search-acquire-timeout-ms:2500}") long acquireTimeoutMillis,
+      @Value("${cn.query.kuzu.lucene-enabled:false}") boolean luceneEnabled) {
     if (bufferMiB <= 0
         || timeoutMillis <= 0
         || maxConcurrentSearches <= 0
@@ -45,7 +46,8 @@ class KuzuConfiguration {
         maxConcurrentSearches,
         incremental,
         resolvedThreads,
-        acquireTimeoutMillis);
+        acquireTimeoutMillis,
+        luceneEnabled);
   }
 
   @Bean

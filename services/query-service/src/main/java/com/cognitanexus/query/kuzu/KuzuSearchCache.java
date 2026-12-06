@@ -63,9 +63,20 @@ class KuzuSearchCache {
             : Digests.of(
                 Double.toHexString(cursor.score()),
                 cursor.workId(),
-                String.valueOf(cursor.conjunctive()));
+                String.valueOf(cursor.conjunctive()),
+                String.valueOf(cursor.luceneDocId()));
+    String engine = snapshots.isLuceneActive() ? "v4l" : "v4k";
     String key =
-        "cn:query:kuzu:bm25:v3:" + snapshot + ":" + revision + ":" + query.digest() + ":" + after;
+        "cn:query:kuzu:bm25:"
+            + engine
+            + ":"
+            + snapshot
+            + ":"
+            + revision
+            + ":"
+            + query.digest()
+            + ":"
+            + after;
     SearchHits result = localHit(key);
     if (result != null) {
       return result;
@@ -125,7 +136,8 @@ class KuzuSearchCache {
                           || !Double.isFinite(hit.score()))) {
         return null;
       }
-      return new SearchHits(List.copyOf(outcome.hits()), outcome.conjunctive());
+      List<Integer> docIds = outcome.docIds() == null ? List.of() : List.copyOf(outcome.docIds());
+      return new SearchHits(List.copyOf(outcome.hits()), outcome.conjunctive(), docIds);
     } catch (JsonProcessingException ex) {
       return null;
     } catch (DataAccessException ex) {

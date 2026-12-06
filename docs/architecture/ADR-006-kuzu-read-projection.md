@@ -29,6 +29,14 @@
    - **在线服务（华为云同架构 `x86_64` 只读挂载 + 日常增量回放）**：
      - 数据盘：**单代模式推荐 `350–400 GB` 极速型 SSD**（稳态总占用含 PG/Redis/日志约 `235–275 GB`，满足 80% 安全水位；若需本机蓝绿双快照并存则配 `600 GB`）。
      - 内存：因全量建库已离线剥离，在线服务支持 **32 GiB 经济配置**（见 `ops/compose/compose.huawei-32g.yaml`：Kùzu 14 GiB + Redis 4 GiB + PG 2.5 GiB + 三服务 4.5 GiB + 监控 1.5 GiB + 系统余量 5.5 GiB）或原 **64 GiB 高配**（Kùzu 26 GiB + 双 Redis 14 GiB），均无需承载全量建索引峰值。
+5. **2026-12-06 1 亿全量真库实测修正（取代上文外推估算）**：
+   - **3 阶段分 JVM 离线建库实测**（AICS 30574，16 vCPU / 256 GiB RAM / 1000G NFS PVC，`build-tables` → `build-fts` → `build-finalize`，防单 JVM 跨阶段碎片堆积与 `/tmp` 驱逐）：
+     - 精确对账（`generation=full-100m-real`，`revision=1`，`dataNature=REAL`）：`Work` **`100,397,695`**、`Scholar` **`64,563,243`**、`Authored` **`355,568,064`**、`Cites` **`992,170,085`**、`WorkEmbedding` **`2,378,396`**（384d HNSW `cache_embeddings=true`）；
+     - 总耗时 **`50 分 44 秒`**（建表 `619.5s` + `title` FTS `1,553.5s` + HNSW 定稿 `814.2s` + 发布 `7s`），cgroup `anon` 峰值 **`157.52 GiB`**，成品单文件 `projection.kuzu` 实际占盘 **`244 GiB`**（高于此前 170–195 GB 外推，主因是 9.92 亿引用边与完整 `title` FTS 倒排）。
+   - **查询链路调优与 64 GiB 限额实测**（`perf/kuzu-100m-query-tuning`，限制 `-Xmx4g` + Kùzu 缓冲池 `24 GiB` + `8` 线程，实测进程峰值 **`VmHWM = 17.78 GiB`**）：
+     - 修复 `KuzuNativeShortestPath`、`KuzuCollaborationRepository`、`KuzuVectorIndex` 三处 `WITH` 后动态主键退化全表扫，以及 `KuzuCitationIndex`、`KuzuWorkLookup`、`KuzuAnalyticsQuery` 与 `KuzuSnapshots` 快慢车道信号量隔离与 FTS `TOP := $top` + 两段式主键回查；
+     - 效果：最短路径 **`115.6s / OOM → 0.86s`**（134×）、2 跳引用 **`35.5s → 0.78s`**（热态 45×）、HNSW 向量 **`11.41 ms`**、完整详情 **`11.06 ms`**、`overview` **`1.62s`（缓存 `<1 ms`）**、10 并发混合 **`10/10` 零失败**；
+     - 为进一步将 1 亿篇高频泛词与年份复合检索压入 `P95 ≤ 500 ms` 验收红线，详见后续决策 [ADR-007（伴生嵌入式 Apache Lucene 10）](ADR-007-embedded-lucene-search-index.md)（1 亿篇热查 `4–50 ms`、伴生盘占 `16 GiB`、进程 `VmHWM=12.95 GiB`）。
 
 ## 已定义的首批契约
 
