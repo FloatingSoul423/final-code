@@ -1,0 +1,18 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+node [shape=box,style=rounded];
+start [shape=point]; DRAFT [label="待提交 DRAFT"]; SUBMITTED [label="待审核 SUBMITTED"]; NEEDS_INFO [label="待补充 NEEDS_INFO"]; DISPUTED [label="争议 DISPUTED"]; APPROVED [label="通过 APPROVED"]; REJECTED [label="驳回 REJECTED"];
+start -> DRAFT;
+DRAFT -> SUBMITTED [label="submit [证据有效]"];
+NEEDS_INFO -> SUBMITTED [label="submit [补证有效]"];
+SUBMITTED -> NEEDS_INFO [label="decide [证据不足] / 记录缺失项"];
+SUBMITTED -> DISPUTED [label="apply [身份或授权冲突]"];
+SUBMITTED -> APPROVED [label="apply [核验支持且可授权]
+/ 原子建立授权"];
+SUBMITTED -> REJECTED [label="decide [核验否定]"];
+DISPUTED -> SUBMITTED [label="resolve [裁决证据完整]
+/ 同次事务重新核验"];
+APPROVED -> end [label="销毁原件事件"];
+REJECTED -> end [label="销毁原件事件"];
+end [shape=doublecircle,label="结束"];
+
+}

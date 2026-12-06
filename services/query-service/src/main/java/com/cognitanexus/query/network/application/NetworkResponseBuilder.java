@@ -113,6 +113,17 @@ final class NetworkResponseBuilder {
     return view;
   }
 
+  static Map<String, Object> evidence(
+      String from, String to, String workId, String title, String nature) {
+    Map<String, Object> evidence = new LinkedHashMap<>();
+    evidence.put("from", from);
+    evidence.put("to", to);
+    evidence.put("workId", workId);
+    evidence.put("title", title);
+    evidence.put("dataNature", nature);
+    return evidence;
+  }
+
   /** 本次查询触及的规模。 */
   static Map<String, Object> withinLimits(int nodes, int edges) {
     return Map.of("nodes", nodes, "edges", edges);

@@ -6,6 +6,7 @@ import com.cognitanexus.core.catalog.domain.FieldProvenance;
 import com.cognitanexus.core.catalog.domain.Scholar;
 import com.cognitanexus.core.identity.application.IdentityRepositories.PortalAuthorityRepository;
 import com.cognitanexus.core.identity.domain.PortalAuthority;
+import com.cognitanexus.core.notification.application.EmailOutboxService;
 import com.cognitanexus.core.notification.application.NotificationService;
 import com.cognitanexus.core.notification.domain.Notification;
 import com.cognitanexus.core.platform.audit.AuditRecorder;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -62,6 +64,7 @@ public class PortalService {
   private final OutboxStore outbox;
   private final AuditRecorder audit;
   private final NotificationService notifications;
+  private final EmailOutboxService emailOutbox;
 
   public PortalService(
       PortalRepositories.ClaimRequestRepository claims,
@@ -74,6 +77,33 @@ public class PortalService {
       OutboxStore outbox,
       AuditRecorder audit,
       NotificationService notifications) {
+    this(
+        claims,
+        changes,
+        authorities,
+        scholars,
+        provenance,
+        evidenceStorage,
+        idempotency,
+        outbox,
+        audit,
+        notifications,
+        null);
+  }
+
+  @Autowired
+  public PortalService(
+      PortalRepositories.ClaimRequestRepository claims,
+      PortalRepositories.PortalChangeRequestRepository changes,
+      PortalAuthorityRepository authorities,
+      ScholarRepository scholars,
+      FieldProvenanceRepository provenance,
+      EvidenceStorage evidenceStorage,
+      IdempotencyGuard idempotency,
+      OutboxStore outbox,
+      AuditRecorder audit,
+      NotificationService notifications,
+      EmailOutboxService emailOutbox) {
     this.claims = claims;
     this.changes = changes;
     this.authorities = authorities;
@@ -84,6 +114,7 @@ public class PortalService {
     this.outbox = outbox;
     this.audit = audit;
     this.notifications = notifications;
+    this.emailOutbox = emailOutbox;
   }
 
   // ===========================================================================
@@ -400,7 +431,7 @@ public class PortalService {
     return new DecisionResult("APPROVED", authorityId, "已批准并授予门户管理权");
   }
 
-  /** 通知申请人裁决结果（ADR-003 §3 第一行）。在业务事务内调用。 */
+  /** 通知申请人裁决结果（ADR-003 §3 第一行，同步在事务内登记已验证邮箱的异步 SMTP 回执）。 */
   private void notifyApplicant(ClaimRequest claim, String title, String body) {
     notifications.send(
         claim.accountId(),
@@ -409,6 +440,15 @@ public class PortalService {
         body,
         "SCHOLAR",
         claim.scholarId());
+    if (emailOutbox != null) {
+      emailOutbox.enqueueForVerifiedAccount(
+          claim.accountId(),
+          EmailOutboxService.KIND_CLAIM_DECIDED,
+          "[CognitaNexus] " + title,
+          body,
+          "CLAIM_REQUEST",
+          claim.id());
+    }
   }
 
   private void transition(

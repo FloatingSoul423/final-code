@@ -1,0 +1,67 @@
+# 华为云 32 GiB 在线只读服务内存配额覆盖配置（配套 350–400 GB 极速型 SSD 数据盘）。
+#
+# 前提：1 亿全量 Kùzu 成品库（仅 title FTS + Top 200 万 384 维 HNSW）已在 256 GiB x86_64 离线
+# 建库节点预构建完成，本机只承担只读挂载、日常小批量增量回放与高并发混合查询（ADR-006）。
+#
+# 用法（仓库根目录）：
+#   docker compose -f compose.yaml -f ops/compose/compose.observability.yaml \
+#     -f ops/compose/compose.huawei-32g.yaml up -d
+#
+# 容器总内存预算（合计 ~26.5 GiB，为 Linux 内核页缓存与网络缓冲留足 ~5.5 GiB）：
+#   - query-service:   16.0 GiB（JVM -Xmx1536m + Kùzu 缓冲池 14 GiB + 非堆 0.5 GiB）
+#   - redis-cache:      4.0 GiB（maxmemory 3584 MB，含 120 MB 亿级布隆 + 3.4 GiB 热点缓存）
+#   - postgres:         2.5 GiB（shared_buffers=1GB，仅服务 Core/Ingestion 写侧与 Inbox/Outbox）
+#   - core-service:     1.5 GiB
+#   - ingestion-service:1.0 GiB
+#   - redis-session:    0.25 GiB
+#   - web (nginx):      0.125 GiB
+#   - monitoring:      ~1.0 GiB（Prometheus + Grafana + Alertmanager，压测期关闭 Ollama）
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - effective_cache_size=2GB
+      - -c
+      - max_connections=100
+    mem_limit: 2560m
+
+  redis-session:
+    mem_limit: 256m
+
+  redis-cache:
+    environment:
+      CN_CACHE_MAXMEMORY: 3584mb
+    mem_limit: 4096m
+
+  # Kùzu 主导读侧时不再常驻 Neo4j，避免白占 1.5 GiB 内存。
+  neo4j:
+    profiles: ["legacy-neo4j"]
+
+  core-service:
+    mem_limit: 1536m
+
+  ingestion-service:
+    mem_limit: 1024m
+
+  query-service:
+    environment:
+      CN_KUZU_ENABLED: 'true'
+      CN_KUZU_BUFFER_MIB: ${CN_KUZU_BUFFER_MIB:-14336}
+      CN_KUZU_QUERY_TIMEOUT_MS: ${CN_KUZU_QUERY_TIMEOUT_MS:-3000}
+      CN_KUZU_MAX_CONCURRENT_SEARCHES: ${CN_KUZU_MAX_CONCURRENT_SEARCHES:-16}
+      CN_KUZU_CACHE_REDIS_ENABLED: 'true'
+      CN_KUZU_PUBLIC_SEARCH_ENABLED: 'true'
+      CN_KUZU_ID_BLOOM_ENABLED: 'true'
+      CN_QUERY_GRAPH_QUERY_MODE: ${CN_QUERY_GRAPH_QUERY_MODE:-KUZU_WITH_PG_FALLBACK}
+      # 显式钉死 JVM 堆上限为 1.5 GiB，把容器剩余 14.5 GiB 完整留给 Kùzu 原生 C++ 缓冲池。
+      JAVA_OPTS: ${CN_QUERY_JAVA_OPTS:--Xms512m -Xmx1536m -XX:+UseG1GC}
+    mem_limit: 16384m
+
+  web:
+    mem_limit: 128m

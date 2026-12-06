@@ -1,0 +1,65 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam maxMessageSize 240
+skinparam sequenceMessageAlign left
+hide footbox
+title 学者认领与管理授权
+autonumber
+actor "申请人" as User
+participant "平台" as P
+entity "认领申请及证据" as Claim
+entity "门户授权" as Auth
+actor "审核管理员" as Admin
+User -> P : 选择已收录学者，新申请或继续进行中申请
+P -> Claim : 查找本人同目标的进行中申请
+Claim --> P : 返回申请及状态，或无进行中申请
+alt 已有待审核或争议申请
+ P --> User : 返回现有状态，不重复创建或重新审核
+else 符合新申请条件，或继续待提交/待补充申请
+ opt 无进行中申请且符合新申请条件
+  P -> Claim : 创建新申请，不改写历史终结申请
+ end
+ alt 仅保存草稿（新申请或待提交）
+  P -> Claim : 保存为待提交，仅本人可见
+ else 提交草稿或提交补充证据
+  P -> Claim : 登记本轮证据，申请进入待审核
+  alt 邮箱认领
+   P -> Claim : 核实可靠来源邮箱明确对应目标个人
+   User -> P : 提交邮箱验证码，证明控制权
+   P -> Claim : 记录对应依据与邮箱验证结论
+  else 证件认领
+   P -> Admin : 提供证件与目标学者的必要核验依据
+   ref over P, Admin : 证件认领审核流程（一次核验，只返回结论）
+   Admin --> P : 返回支持认领、需补充、驳回或争议建议及理由
+  end
+  alt 存在未解决的身份或授权冲突
+   P -> Claim : 记争议，原有效授权保留至裁决
+  else 需补充证据或邮箱验证尚不充分
+   P -> Claim : 记待补充并说明所需证据
+  else 证件核验建议驳回
+   P -> Claim : 记驳回及理由
+  else 邮箱核验通过或证件核验支持认领
+   P -> Auth : 确认双方无其他有效授权，建立本人管理授权
+   P -> Claim : 记通过及核验依据
+  end
+  opt 申请通过或驳回
+   P -> Claim : 清除证件原件，仅保留必要审核摘要
+  end
+ end
+ P --> User : 告知本轮申请状态及管理范围
+end
+note over Claim, Auth
+进行中包括待提交、待审核、待补充、争议；不沿用通过或驳回的历史申请。
+待提交可编辑草稿；待补充提交补证后回待审核；待审核或争议不重新发起本轮核验。
+本图仅覆盖符合条件的新申请及进行中申请；终结后再次申请条件另行确认。
+子流程只形成核验结论；状态变更、授权建立与证件清除均由本主流程统一表达。
+需补充时等待申请人补证，本轮审核结束；补证后重新进入核验。
+有效本人授权一对一，冲突未解决不建立第二份有效授权。
+可靠个人邮箱对应依据+验证码且无冲突才自动批准，共享或对应不明的邮箱不自动批准。
+认领取得已有档案管理权，不新建第二主页、不批量确认成果；停用账号不能行使管理权。
+证件只在审核期间临时保存，通过或驳回后清除原件，摘要不含完整证件号码。
+end note
+@enduml

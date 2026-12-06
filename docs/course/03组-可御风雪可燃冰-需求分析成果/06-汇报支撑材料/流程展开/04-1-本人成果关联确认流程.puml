@@ -1,0 +1,41 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam activityBackgroundColor #F4F8FC
+skinparam activityBorderColor #395A78
+title 本人成果关联确认流程
+start
+:已获目标学者管理授权的本人
+选择已收录成果及对应参与记录;
+if (本人否认当前关联？) then (是)
+ :将本人关系记为已排除，从本人门户移除;
+ :保留纠正记录，不删除成果或影响其他参与者;
+ stop
+else (本人确认)
+ if (存在未解决的身份或归属冲突？) then (是)
+  :交管理员核验归属;
+ else (否)
+  if (本人已验证邮箱与成果中该参与者邮箱一致？) then (是)
+   :关系记为本人确认并生效;
+   stop
+  else (不一致或无邮箱)
+   :交管理员核验归属;
+  endif
+ endif
+ if (核验确认属于本人？) then (是)
+  :关系记为本人确认并生效，保留核验依据;
+ else (否或仍无法确认)
+  :不确认该关联，告知核验结论或待补充依据;
+ endif
+endif
+stop
+note right
+只有目标学者的本人有效授权账号可处理。
+核对该参与者邮箱，不能借用任意合作者邮箱。
+只处理参与关联，共享成果字段纠错另行审核，署名单位以来源为准。
+认领不批量确认成果；已排除关联不得由自动采集恢复。
+隐藏成果不因本人确认而恢复公开。
+end note
+@enduml

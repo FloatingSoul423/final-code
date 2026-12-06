@@ -1,0 +1,49 @@
+@startuml
+title CognitaNexus Neo4j 三图库核心节点与关系模型
+hide empty methods
+skinparam classAttributeIconSize 0
+
+package "core_db (Core 独占)" {
+  class UserAccount <<Node>> { id: UUID; email: String; status: Enum }
+  class UserProfile <<Node>> { slug: String; bio: String }
+  class Scholar <<Node>> { id: UUID; displayName: String; claimStatus: Enum; visibility: Enum }
+  class Institution <<Node>> { id: UUID; name: String; normalizedName: String }
+  class Field <<Node>> { id: UUID; name: String; level: Int }
+  class Work <<Node>> { id: UUID; type: Enum; title: String; year: Int; visibility: Enum; dataKind: Enum; version: Long }
+  class Paper <<Label>> { doi: String; venue: String; abstract: String }
+  class Patent <<Label>> { system: String; patentNo: String; applicant: String }
+  class ResearchProject <<Label>> { numberSystem: String; projectNo: String; fundAmount: String }
+  class Award <<Label>> { awardName: String; level: String; grantYear: Int }
+  class Claim <<Node>> { id: UUID; route: Enum; status: Enum; version: Long }
+  class PortalAuthorization <<Node>> { id: UUID; status: Enum; revokedAt: DateTime }
+  class AuditLog <<Node>> { id: UUID; actorKind: Enum; action: String; createdAt: DateTime }
+  class ChangeLog <<Node>> { revision: Long; entityType: String; op: Enum; createdAt: DateTime }
+
+  UserAccount "1" --> "1" UserProfile : HAS_PROFILE
+  UserAccount "1" --> "0..*" Claim : SUBMITTED
+  Claim "0..*" --> "1" Scholar : TARGETS
+  Claim "1" --> "0..1" PortalAuthorization : GRANTED
+  Scholar "0..*" --> "0..*" Work : PARTICIPATED_IN {ordinal, role, status}
+  Scholar "0..*" --> "0..*" Institution : AFFILIATED_WITH {isCurrent, isPrimary}
+  Work "0..*" --> "0..*" Field : BELONGS_TO
+  Field "0..*" --> "0..1" Field : PARENT_OF
+  Work <|-- Paper
+  Work <|-- Patent
+  Work <|-- ResearchProject
+  Work <|-- Award
+}
+
+package "ingestion_db (Ingestion 独占)" {
+  class CollectionTask <<Node>> { id: UUID; sourceId: UUID; status: Enum; checkpoint: String; fence: Long }
+  class StagingBatch <<Node>> { batchId: UUID; recordCount: Int; handoffStatus: Enum }
+  CollectionTask "1" --> "0..*" StagingBatch : PRODUCED
+}
+
+package "query_db (Query 独占·版本化投影)" {
+  class PublishRelease <<Node>> { releaseVersion: Long; active: Boolean; asOf: DateTime }
+  class PubWork <<Node>> { releaseVersion: Long; id: UUID; type: Enum; title: String; year: Int }
+  class PubScholar <<Node>> { releaseVersion: Long; id: UUID; displayName: String }
+  PubScholar "0..*" -- "0..*" PubScholar : COAUTHORED_WITH {workType, weight, evidenceWorkIds}
+  PubScholar "0..*" --> "0..*" PubWork : PARTICIPATED_IN
+}
+@enduml

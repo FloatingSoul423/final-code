@@ -133,6 +133,28 @@ public class ReadModelStoreAdapter implements ReadModelStore {
   }
 
   @Override
+  public void replaceCitations(
+      String generation, String citingAchievementId, List<String> citedAchievementIds) {
+    mapper.deleteCitationsOfCiting(generation, citingAchievementId);
+    if (citedAchievementIds == null || citedAchievementIds.isEmpty()) {
+      return;
+    }
+    List<String> valid =
+        citedAchievementIds.stream()
+            .filter(id -> id != null && !id.isBlank() && !id.equals(citingAchievementId))
+            .distinct()
+            .toList();
+    if (!valid.isEmpty()) {
+      mapper.insertCitations(generation, citingAchievementId, valid);
+    }
+  }
+
+  @Override
+  public void deleteCitations(String generation, String achievementId) {
+    mapper.deleteCitationsInvolving(generation, achievementId);
+  }
+
+  @Override
   public int rewriteScholarContributions(
       String generation, String mergedId, String survivorId, String survivorName) {
     // 顺序不可交换：机构迁移要先于参与关系迁移执行，否则「幸存者是否已在该成果上有关系」的判断

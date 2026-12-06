@@ -1,0 +1,21 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+work [label="学术成果\nwork"];
+paper [label="论文\npaper"];
+patent [label="专利\npatent"];
+research_project [label="科研项目\nresearch_project"];
+award [label="获奖\naward"];
+participation [label="成果参与记录\nparticipation"];
+scholar [label="学者\nscholar"];
+work_party [label="相关主体\nwork_party"];
+institution [label="机构\ninstitution"];
+field [label="领域\nfield"];
+work -> paper [dir=none,label="泛化映射 1 : 0..1"];
+work -> patent [dir=none,label="泛化映射 1 : 0..1"];
+work -> research_project [dir=none,label="泛化映射 1 : 0..1"];
+work -> award [dir=none,label="泛化映射 1 : 0..1"];
+work -> participation [dir=none,label="1 : 0..*"];
+scholar -> participation [dir=none,label="0..1 : 0..*"];
+work -> work_party [dir=none,label="1 : 0..*"];
+institution -> work_party [dir=none,label="0..1 : 0..*"];
+work -> field [dir=none,label="0..* : 0..*"];
+}

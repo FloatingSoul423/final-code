@@ -1,0 +1,24 @@
+@startuml
+title CognitaNexus 三服务构件内部模块设计图
+package "Ingestion (:8082)" {
+  [TaskScheduler & LeaseManager]
+  [SourceAdapter & RateLimiter]
+  [StagingStore & DedupFilter]
+  [HandoffClient & CheckpointMgr]
+}
+package "Core (:8081)" {
+  [Auth & SessionModule]
+  [Claim & IdentityVerifier]
+  [PortalAuthorization & ACL]
+  [CatalogGovernance & Dedup]
+  [ChangeLog & AuditModule]
+}
+package "Query (:8083)" {
+  [FulltextSearchModule]
+  [Facet & VersionedCursor]
+  [CoauthorGraph & Path (IN01)]
+  [ReleaseSyncer & StatsBuilder]
+}
+[HandoffClient & CheckpointMgr] --> [CatalogGovernance & Dedup] : 同步幂等交接
+[ReleaseSyncer & StatsBuilder] ..> [ChangeLog & AuditModule] : 低峰期增量拉取
+@enduml

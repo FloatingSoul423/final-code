@@ -1,0 +1,49 @@
+@startuml
+skinparam defaultFontName Noto Sans CJK SC
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam nodesep 24
+skinparam ranksep 30
+' 各节点使用相同最小宽度和行数；末尾的不换行空格补齐高度。
+<style>
+rectangle {
+  MinimumWidth 162
+  HorizontalAlignment center
+}
+</style>
+top to bottom direction
+title CognitaNexus 单机与容器编排部署拓扑
+actor 浏览器 as U
+package "部署环境内部" {
+ rectangle "Nginx Web 入口\n静态页面 · 同源反向代理\n " as W
+ rectangle " \nIngestion :8082\n " as I
+ rectangle " \nCore :8081\n " as C
+ rectangle " \nQuery :8083\n " as Q
+ rectangle "Neo4j 图数据库 :7687\ningestion_db · core_db\n· query_db" as DB #F2F6FA
+ rectangle " \nRedis 会话 :6379\n " as S #F2F6FA
+ rectangle " \nRedis 缓存 :6380\n " as K #F2F6FA
+ rectangle " \nCore 受控材料目录\n " as M #FFF5E6
+ I -[hidden]right-> C
+ C -[hidden]right-> Q
+ DB -[hidden]right-> S
+ S -[hidden]right-> M
+ M -[hidden]right-> K
+ W --> I : /ingest/
+ W --> C : /core/
+ W --> Q : /query/
+ I --> DB
+ C --> DB
+ Q --> DB
+ C --> S
+ C --> M
+ I ..> K
+ Q ..> K
+}
+U --> W : HTTP(S)
+legend bottom
+<b>宿主机</b>：Nginx 默认监听 80，直接代理回环端口，三个服务由 systemd 管理。
+<b>Docker Compose</b>：web 容器监听 80，本地默认映射 8080，服务器默认映射 80。
+<b>Kubernetes / 华为云编排</b>：Web 单入口，后端 Deployment + ClusterIP；图数据库对应华为云 GES。
+Neo4j 图数据库、会话 Redis 和认领材料使用独立持久卷；缓存允许重建。
+endlegend
+@enduml

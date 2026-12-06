@@ -61,6 +61,77 @@ async function submit() {
 }
 
 // ---------------------------------------------------------------------------
+// 通知邮箱绑定（认领审核回执）
+// ---------------------------------------------------------------------------
+const emailStatus = ref<{
+  email?: string | null
+  verified: boolean
+  verifiedAt?: string | null
+  smtpEnabled: boolean
+}>({ verified: false, smtpEnabled: false })
+const emailInput = ref('')
+const emailCode = ref('')
+const emailBusy = ref(false)
+const emailError = ref('')
+const emailNote = ref('')
+
+async function loadEmail() {
+  try {
+    emailStatus.value = await accountApi.emailStatus()
+  } catch {
+    emailStatus.value = { verified: false, smtpEnabled: false }
+  }
+}
+
+async function requestEmailCode() {
+  if (!emailInput.value.trim() || emailBusy.value) return
+  emailBusy.value = true
+  emailError.value = ''
+  emailNote.value = ''
+  try {
+    const res = await accountApi.requestEmailCode(emailInput.value.trim())
+    emailNote.value = res.note
+  } catch (cause) {
+    emailError.value = describeError(cause).message
+  } finally {
+    emailBusy.value = false
+  }
+}
+
+async function confirmEmailBind() {
+  if (!emailInput.value.trim() || !emailCode.value.trim() || emailBusy.value) return
+  emailBusy.value = true
+  emailError.value = ''
+  emailNote.value = ''
+  try {
+    emailStatus.value = await accountApi.verifyEmail(emailInput.value.trim(), emailCode.value.trim())
+    emailCode.value = ''
+    emailNote.value = '通知邮箱已完成验证绑定，后续认领审核结果将同步发送邮件回执。'
+  } catch (cause) {
+    emailError.value = describeError(cause).message
+  } finally {
+    emailBusy.value = false
+  }
+}
+
+async function unbindEmail() {
+  if (emailBusy.value) return
+  emailBusy.value = true
+  emailError.value = ''
+  emailNote.value = ''
+  try {
+    emailStatus.value = await accountApi.unbindEmail()
+    emailInput.value = ''
+    emailCode.value = ''
+    emailNote.value = '已解绑通知邮箱，后续审核结果仅通过站内通知送达。'
+  } catch (cause) {
+    emailError.value = describeError(cause).message
+  } finally {
+    emailBusy.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 数据导出
 // ---------------------------------------------------------------------------
 const exportBusy = ref(false)
@@ -161,7 +232,10 @@ function dateLabel(iso?: string): string {
   return Number.isNaN(at.getTime()) ? iso : at.toLocaleString()
 }
 
-onMounted(loadClosure)
+onMounted(() => {
+  loadClosure()
+  loadEmail()
+})
 </script>
 
 <template>
@@ -234,6 +308,77 @@ onMounted(loadClosure)
         平台没有接入邮件或短信，因此<strong>无法自助找回口令</strong>。忘记口令时请联系平台管理员，
         由管理员在「审计 → 账号与角色」中重置为一次性口令并当面告知；登录后请回到本页立即修改。
       </p>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top: 16px">
+    <div class="panel-head">
+      <h2>通知邮箱绑定</h2>
+      <span class="tiny faint">仅用于已验证账号接收认领审核邮件回执</span>
+    </div>
+    <div class="panel-body">
+      <div v-if="emailStatus.verified" class="strip ok" style="margin-bottom: 12px">
+        <strong>已验证邮箱：</strong>
+        <span class="mono">{{ emailStatus.email }}</span>
+        <span class="tiny faint" style="margin-left: 8px">
+          验证于 {{ dateLabel(emailStatus.verifiedAt ?? undefined) }}
+        </span>
+        <div class="btn-row" style="margin-top: 10px">
+          <button class="btn small" :disabled="emailBusy" @click="unbindEmail">
+            {{ emailBusy ? '处理中…' : '解绑邮箱' }}
+          </button>
+        </div>
+      </div>
+
+      <template v-else>
+        <p class="small" style="margin-top: 0">
+          绑定并通过 6 位验证码校验后，门户认领审核结论会在业务事务提交后异步发送邮件回执；
+          未绑定或当前环境关闭 SMTP 时仍保留站内通知。
+        </p>
+        <div class="field" style="max-width: 420px">
+          <label for="bind-email">通知邮箱</label>
+          <input
+            id="bind-email"
+            v-model="emailInput"
+            type="email"
+            maxlength="254"
+            placeholder="name@example.edu.cn"
+          />
+        </div>
+        <div class="btn-row" style="margin-bottom: 12px">
+          <button
+            class="btn small"
+            :disabled="emailBusy || !emailInput.trim()"
+            @click="requestEmailCode"
+          >
+            {{ emailBusy ? '发送中…' : '获取 6 位验证码' }}
+          </button>
+          <span v-if="!emailStatus.smtpEnabled" class="tiny faint">
+            当前环境未开启 SMTP 外发，仅登记队列不发信
+          </span>
+        </div>
+        <div class="field" style="max-width: 240px">
+          <label for="bind-email-code">6 位验证码</label>
+          <input
+            id="bind-email-code"
+            v-model="emailCode"
+            maxlength="6"
+            placeholder="输入 6 位数字"
+          />
+        </div>
+        <div class="btn-row">
+          <button
+            class="btn"
+            :disabled="emailBusy || !emailInput.trim() || emailCode.trim().length !== 6"
+            @click="confirmEmailBind"
+          >
+            {{ emailBusy ? '验证中…' : '验证并绑定邮箱' }}
+          </button>
+        </div>
+      </template>
+
+      <div v-if="emailError" class="strip danger" style="margin-top: 12px">{{ emailError }}</div>
+      <div v-if="emailNote" class="strip ok" style="margin-top: 12px">{{ emailNote }}</div>
     </div>
   </div>
 

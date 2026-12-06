@@ -1,20 +1,19 @@
 <script setup lang="ts">
 /**
- * 应用外壳：报头、检索入口、导航、口径条、页脚。
+ * 应用外壳（严格遵循 DESIGN.md §4 布局骨架）：
  *
- * 报头里放一个常驻检索框而不是只放导航：这是一个学术检索站，读者十次里有八次是来找某篇
- * 论文或某个人，而不是来逛栏目的。
- *
- * 口径条放在正文之前而不是页脚：它改变的是「屏幕上所有数字的含义」。先看完数字再看限定
- * 条件，判断已经做完了。因此它常驻，但只用一条 3px 竖线着色——需要一直在视野里，不等于
- * 需要每次都抢注意力。
+ * - 桌面端左侧固定窄导航栏（232px，可折叠为 64px 精简导轨），按「发现 / 学者工作台 / 治理与运维」三组组织；
+ * - 中/窄屏（<= 960px）优雅降级为侧滑抽屉，支持遮罩点击与 Esc 关闭并恢复触发焦点；
+ * - 顶部精简工具栏保留常驻检索框（按 `/` 快捷聚焦）、数据性质口径选择器与账号状态；
+ * - 口径告警条与水位底栏常驻且克制，不抢正文注意力。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useScopeStore } from '@/stores/scope'
 import { notificationApi, queryApi } from '@/api'
 import type { DataNature } from '@/api/types'
+import { useKeyboardWorkspace } from '@/composables/useKeyboardWorkspace'
 import NatureBadge from '@/components/NatureBadge.vue'
 import SearchSuggest from '@/components/SearchSuggest.vue'
 
@@ -23,16 +22,37 @@ const scope = useScopeStore()
 const route = useRoute()
 const router = useRouter()
 
-/** 跳转链接的目标。用 ref 拿到元素后直接 focus，比靠 href="#id" 更可靠。 */
 const mainEl = ref<HTMLElement | null>(null)
+const menuBtn = ref<HTMLButtonElement | null>(null)
+const sidebarCollapsed = ref(false)
+const mobileNavOpen = ref(false)
 
 function focusMain() {
   mainEl.value?.focus()
 }
 
+function toggleMobileNav() {
+  mobileNavOpen.value = !mobileNavOpen.value
+}
+
+async function closeMobileNav(restoreFocus = true) {
+  if (!mobileNavOpen.value) return
+  mobileNavOpen.value = false
+  if (restoreFocus) {
+    await nextTick()
+    menuBtn.value?.focus()
+  }
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    mobileNavOpen.value = false
+  },
+)
+
 const quickKeyword = ref('')
 
-/** 服务端声明自己能否对外服务；未取到时保持 null，不猜成「正常」。 */
 const serving = ref<boolean | null>(null)
 const servingDetail = ref('')
 const coreRevision = ref<number | null>(null)
@@ -55,8 +75,6 @@ async function loadConsistency() {
       ? `检测到修订空洞：${view.revisionGap.detail}`
       : ''
   } catch {
-    // 读不到一致性状态并不等于视图正常。这里保持 serving=null（未知），
-    // 而不是填 true——把「不知道」显示成「正常」是这类状态条最容易犯的错。
     serving.value = null
     servingDetail.value = '无法读取一致性状态：查询服务不可达或正在启动。'
   }
@@ -65,7 +83,6 @@ async function loadConsistency() {
 async function onScopeChange(event: Event) {
   const value = (event.target as HTMLSelectElement).value as DataNature
   scope.set(value)
-  // 口径切换后重新读一次水位：不同口径的可见行数不同，时间点也不同步。
   await loadConsistency()
 }
 
@@ -74,13 +91,6 @@ function quickSearch(keyword?: string) {
   router.push({ name: 'search', query: q ? { q } : {} })
 }
 
-/**
- * 选中一条建议。
- *
- * 成果直接进详情、学者直接进档案：用户已经在建议里认出了目标，再把他送到检索结果页去
- * 二次挑选，等于把他刚做完的判断再问一遍。学者档案的入口保留，是因为同名学者只能在
- * 档案里按机构核对，这一步不该被省掉。
- */
 function onPickSuggestion(payload: { kind: 'achievement' | 'scholar'; id: string }) {
   if (payload.kind === 'scholar') {
     router.push({ name: 'scholar', params: { id: payload.id } })
@@ -95,11 +105,6 @@ function logout() {
 
 const showScopeStrip = computed(() => scope.isDemo || serving.value === false || serving.value === null)
 
-// ---------------------------------------------------------------------------
-// 站内通知未读徽标（ADR-003）：登录期间每 30 秒拉一次未读数。
-// 读不到就保持 null（导航上显示「通知」但不带数字），不猜成 0——「没有未读」和「读不到」
-// 是两件事，把后者显示成 0 会让人错过该看的通知。
-// ---------------------------------------------------------------------------
 const unreadNotifications = ref<number | null>(null)
 let pollTimer: number | null = null
 
@@ -115,6 +120,16 @@ async function pollUnread() {
   }
 }
 
+useKeyboardWorkspace({
+  onEscape() {
+    if (mobileNavOpen.value) {
+      closeMobileNav(true)
+      return true
+    }
+    return false
+  },
+})
+
 onMounted(() => {
   loadConsistency()
   pollUnread()
@@ -127,129 +142,248 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="shell">
-    <!--
-      跳过导航：这个外壳的顶栏有品牌、检索框、口径选择、导航与账号区，键盘用户若想直接
-      读正文，得先 Tab 穿过十几个元素。跳转目标 main 带 tabindex="-1"，这样焦点能被程序化
-      移到正文上（不要写 tabindex="0"：那会把正文本身塞进 Tab 序列，Tab 一圈会多停一次）。
-    -->
+  <div :class="['cn-shell', { 'sidebar-collapsed': sidebarCollapsed, 'mobile-nav-open': mobileNavOpen }]">
     <a class="skip-link" href="#main-content" @click.prevent="focusMain">跳转到主内容</a>
 
-    <header class="topbar">
-      <div class="topbar-inner">
+    <!-- 移动端导航抽屉遮罩 -->
+    <div
+      v-if="mobileNavOpen"
+      class="cn-nav-backdrop"
+      aria-hidden="true"
+      @click="closeMobileNav(true)"
+    ></div>
+
+    <!-- 左侧窄导航栏（DESIGN.md §4） -->
+    <aside class="cn-sidebar" aria-label="主导航">
+      <div class="cn-sidebar-brand">
         <RouterLink class="brand" to="/">
           <span class="brand-mark">Cognita<em>Nexus</em></span>
-          <span class="brand-sub">学术成果分享平台 · 工程实例</span>
+          <span class="brand-sub">学术成果研究工作台</span>
         </RouterLink>
+        <button
+          type="button"
+          class="cn-rail-toggle"
+          :aria-label="sidebarCollapsed ? '展开侧边导航' : '折叠侧边导航'"
+          :title="sidebarCollapsed ? '展开侧边导航' : '折叠侧边导航'"
+          @click="sidebarCollapsed = !sidebarCollapsed"
+        >
+          {{ sidebarCollapsed ? '»' : '«' }}
+        </button>
+        <button
+          type="button"
+          class="cn-mobile-close"
+          aria-label="关闭导航抽屉"
+          @click="closeMobileNav(true)"
+        >
+          ✕
+        </button>
+      </div>
 
-        <SearchSuggest
-          v-model="quickKeyword"
-          :data-nature="scope.nature"
-          aria-label="检索成果"
-          placeholder="按题名、作者、摘要、载体或 DOI 检索"
-          @submit="quickSearch"
-          @pick="onPickSuggestion"
-        />
+      <nav class="cn-side-nav">
+        <div class="cn-nav-group">
+          <div class="cn-nav-group-label">发现</div>
+          <RouterLink to="/" exact-active-class="router-link-active" title="总览">
+            <span class="cn-nav-glyph" aria-hidden="true">◎</span>
+            <span class="cn-nav-text">总览</span>
+          </RouterLink>
+          <RouterLink to="/indexed" title="500万索引库">
+            <span class="cn-nav-glyph" aria-hidden="true">❖</span>
+            <span class="cn-nav-text">500万索引库</span>
+          </RouterLink>
+          <RouterLink to="/search" title="成果检索">
+            <span class="cn-nav-glyph" aria-hidden="true">⌕</span>
+            <span class="cn-nav-text">成果检索</span>
+          </RouterLink>
+          <RouterLink to="/hotspots" title="关键词热点">
+            <span class="cn-nav-glyph" aria-hidden="true">◈</span>
+            <span class="cn-nav-text">关键词热点</span>
+          </RouterLink>
+          <RouterLink to="/organizations" title="机构清单">
+            <span class="cn-nav-glyph" aria-hidden="true">▤</span>
+            <span class="cn-nav-text">机构</span>
+          </RouterLink>
+          <RouterLink to="/network" title="合作网络">
+            <span class="cn-nav-glyph" aria-hidden="true">☍</span>
+            <span class="cn-nav-text">合作网络</span>
+          </RouterLink>
+        </div>
 
-        <div class="topbar-right">
-          <label class="tiny faint nowrap" for="scope-select">数据口径</label>
-          <select
-            id="scope-select"
-            :value="scope.nature"
-            style="width: auto; height: 28px; font-size: 12.5px"
-            @change="onScopeChange"
-          >
-            <option v-for="option in natureOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-
+        <div class="cn-nav-group">
+          <div class="cn-nav-group-label">学者工作台</div>
           <template v-if="session.authenticated">
-            <span class="small dim nowrap">{{ session.session?.displayName }}</span>
-            <button class="btn small" @click="logout">退出</button>
+            <RouterLink to="/portal" title="我的门户">
+              <span class="cn-nav-glyph" aria-hidden="true">◉</span>
+              <span class="cn-nav-text">我的门户</span>
+            </RouterLink>
+            <RouterLink to="/portal/contributions" title="我的成果">
+              <span class="cn-nav-glyph" aria-hidden="true">▤</span>
+              <span class="cn-nav-text">我的成果</span>
+            </RouterLink>
+            <RouterLink to="/portal/submissions" title="提交成果">
+              <span class="cn-nav-glyph" aria-hidden="true">＋</span>
+              <span class="cn-nav-text">提交成果</span>
+            </RouterLink>
+            <RouterLink to="/favorites" title="我的收藏">
+              <span class="cn-nav-glyph" aria-hidden="true">☆</span>
+              <span class="cn-nav-text">我的收藏</span>
+            </RouterLink>
+            <RouterLink class="notif-link" to="/notifications" title="站内通知">
+              <span class="cn-nav-glyph" aria-hidden="true">◔</span>
+              <span class="cn-nav-text">通知</span>
+              <span v-if="unreadNotifications !== null && unreadNotifications > 0" class="notif-badge">
+                {{ unreadNotifications > 99 ? '99+' : unreadNotifications }}
+              </span>
+            </RouterLink>
+            <RouterLink to="/portal/account" title="账号设置">
+              <span class="cn-nav-glyph" aria-hidden="true">⚙</span>
+              <span class="cn-nav-text">账号设置</span>
+            </RouterLink>
           </template>
           <template v-else>
-            <RouterLink class="small" to="/login">登录</RouterLink>
-            <span class="faint">·</span>
-            <RouterLink class="small" to="/register">注册</RouterLink>
+            <RouterLink to="/login" title="登录学者工作台">
+              <span class="cn-nav-glyph" aria-hidden="true">→</span>
+              <span class="cn-nav-text">登录 / 认领门户</span>
+            </RouterLink>
           </template>
+        </div>
+
+        <div class="cn-nav-group">
+          <div class="cn-nav-group-label">治理与运维</div>
+          <RouterLink to="/ops" title="一致性与投递">
+            <span class="cn-nav-glyph" aria-hidden="true">≡</span>
+            <span class="cn-nav-text">一致性与投递</span>
+          </RouterLink>
+          <template v-if="session.authenticated">
+            <RouterLink to="/todos" title="待办">
+              <span class="cn-nav-glyph" aria-hidden="true">☑</span>
+              <span class="cn-nav-text">待办</span>
+            </RouterLink>
+            <RouterLink to="/review" title="审核工作台">
+              <span class="cn-nav-glyph" aria-hidden="true">✓</span>
+              <span class="cn-nav-text">审核工作台</span>
+            </RouterLink>
+            <RouterLink to="/review/relations" title="关系争议">
+              <span class="cn-nav-glyph" aria-hidden="true">⇄</span>
+              <span class="cn-nav-text">关系争议</span>
+            </RouterLink>
+            <RouterLink to="/governance" title="治理与去重">
+              <span class="cn-nav-glyph" aria-hidden="true">⚖</span>
+              <span class="cn-nav-text">治理与去重</span>
+            </RouterLink>
+            <RouterLink to="/governance/submissions" title="待审成果">
+              <span class="cn-nav-glyph" aria-hidden="true">◫</span>
+              <span class="cn-nav-text">待审成果</span>
+            </RouterLink>
+            <RouterLink to="/ingestion" title="采集任务">
+              <span class="cn-nav-glyph" aria-hidden="true">⇣</span>
+              <span class="cn-nav-text">采集任务</span>
+            </RouterLink>
+            <RouterLink to="/governance/citations" title="引用网络运维">
+              <span class="cn-nav-glyph" aria-hidden="true">❖</span>
+              <span class="cn-nav-text">引用网络</span>
+            </RouterLink>
+            <RouterLink to="/audit" title="审计日志">
+              <span class="cn-nav-glyph" aria-hidden="true">☰</span>
+              <span class="cn-nav-text">审计日志</span>
+            </RouterLink>
+            <RouterLink to="/announcements" title="系统公告">
+              <span class="cn-nav-glyph" aria-hidden="true">⚑</span>
+              <span class="cn-nav-text">系统公告</span>
+            </RouterLink>
+          </template>
+        </div>
+      </nav>
+    </aside>
+
+    <!-- 右侧主工作列 -->
+    <div class="cn-workspace-col">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <button
+            ref="menuBtn"
+            type="button"
+            class="cn-mobile-menu-btn"
+            aria-label="打开主导航抽屉"
+            :aria-expanded="mobileNavOpen"
+            data-testid="mobile-nav-btn"
+            @click="toggleMobileNav"
+          >
+            ☰
+          </button>
+
+          <SearchSuggest
+            v-model="quickKeyword"
+            :data-nature="scope.nature"
+            aria-label="全局快速检索成果"
+            placeholder="按题名、作者、摘要或 DOI 快速检索（按 / 聚焦）"
+            @submit="quickSearch"
+            @pick="onPickSuggestion"
+          />
+
+          <div class="topbar-right">
+            <label class="tiny faint nowrap" for="scope-select">口径</label>
+            <select
+              id="scope-select"
+              :value="scope.nature"
+              class="cn-scope-select"
+              @change="onScopeChange"
+            >
+              <option v-for="option in natureOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+
+            <template v-if="session.authenticated">
+              <span class="small dim nowrap">{{ session.session?.displayName }}</span>
+              <button class="cn-btn-outline small" @click="logout">退出</button>
+            </template>
+            <template v-else>
+              <RouterLink class="cn-btn-tonal small" to="/login">登录</RouterLink>
+              <RouterLink class="cn-btn-primary small" to="/register">注册</RouterLink>
+            </template>
+          </div>
+        </div>
+      </header>
+
+      <div v-if="session.session?.mustChangePassword" class="scope-strip">
+        <div class="strip warn">
+          <strong>当前口令是管理员重置的一次性口令。</strong>
+          为账号安全，请<RouterLink to="/portal/account">立即修改口令</RouterLink>。
         </div>
       </div>
 
-      <div class="nav-row">
-        <nav class="nav">
-          <RouterLink to="/">总览</RouterLink>
-          <RouterLink to="/search">成果检索</RouterLink>
-          <RouterLink to="/hotspots">关键词热点</RouterLink>
-          <RouterLink to="/organizations">机构</RouterLink>
-          <RouterLink to="/network">合作网络</RouterLink>
-          <RouterLink to="/ops">一致性与投递</RouterLink>
-          <template v-if="session.authenticated">
-            <RouterLink class="notif-link" to="/notifications">
-              通知<span v-if="unreadNotifications !== null && unreadNotifications > 0" class="notif-badge">{{
-                unreadNotifications > 99 ? '99+' : unreadNotifications
-              }}</span>
-            </RouterLink>
-            <span class="nav-sep"></span>
-            <RouterLink to="/portal">我的门户</RouterLink>
-            <RouterLink to="/portal/contributions">我的成果</RouterLink>
-            <RouterLink to="/portal/account">账号设置</RouterLink>
-            <RouterLink to="/favorites">我的收藏</RouterLink>
-            <RouterLink to="/portal/submissions">提交成果</RouterLink>
-            <RouterLink to="/todos">待办</RouterLink>
-            <RouterLink to="/review">审核</RouterLink>
-            <RouterLink to="/review/relations">关系争议</RouterLink>
-            <RouterLink to="/governance">治理</RouterLink>
-            <RouterLink to="/governance/submissions">待审成果</RouterLink>
-            <RouterLink to="/ingestion">采集</RouterLink>
-            <RouterLink to="/governance/citations">引用网络</RouterLink>
-            <RouterLink to="/audit">审计</RouterLink>
-            <RouterLink to="/announcements">系统公告</RouterLink>
-          </template>
-        </nav>
+      <div v-if="showScopeStrip" class="scope-strip">
+        <div v-if="scope.isDemo" class="strip demo">
+          <strong>当前为演示口径（不限数据性质）。</strong>
+          本页数字包含模拟与混合数据，只能用于演示与容量验证，
+          <strong>不得作为平台真实收录口径引用</strong>。切回「真实公开口径」可查看仅含真实公开元数据的统计。
+        </div>
+        <div v-if="serving === false" class="strip danger">
+          <strong>公开视图正在更新，当前查询结果可能不可用。</strong>
+          {{ servingDetail || '本地已发布水位落后于权威要求，请稍后重试。' }}
+        </div>
+        <div v-else-if="serving === null" class="strip warn">{{ servingDetail }}</div>
       </div>
-    </header>
 
-    <!-- 一次性口令提示：不阻断登录，但必须一直在，直到本人改密。 -->
-    <div v-if="session.session?.mustChangePassword" class="scope-strip">
-      <div class="strip warn">
-        <strong>当前口令是管理员重置的一次性口令。</strong>
-        为账号安全，请<RouterLink to="/portal/account">立即修改口令</RouterLink>。
-      </div>
+      <main id="main-content" ref="mainEl" class="page" tabindex="-1">
+        <RouterView :key="route.fullPath" />
+      </main>
+
+      <footer class="footer">
+        <div class="footer-inner">
+          <span>
+            CognitaNexus · 学术成果研究工作台 · 当前口径
+            <NatureBadge :nature="scope.nature" />
+          </span>
+          <span class="mono">
+            <template v-if="publishedRevision !== null">
+              已发布修订 {{ publishedRevision }}
+              <template v-if="coreRevision !== null"> / 权威修订 {{ coreRevision }}</template>
+            </template>
+            <template v-else>水位未知</template>
+          </span>
+        </div>
+      </footer>
     </div>
-
-    <!-- 口径条常驻：它改变的是屏幕上所有数字的含义。 -->
-    <div v-if="showScopeStrip" class="scope-strip">
-      <div v-if="scope.isDemo" class="strip demo">
-        <strong>当前为演示口径（不限数据性质）。</strong>
-        本页数字包含模拟与混合数据，只能用于演示与容量验证，
-        <strong>不得作为平台真实收录口径引用</strong>。切回「真实公开口径」可查看仅含真实公开元数据的统计。
-      </div>
-      <div v-if="serving === false" class="strip danger">
-        <strong>公开视图正在更新，当前查询结果可能不可用。</strong>
-        {{ servingDetail || '本地已发布水位落后于权威要求，请稍后重试。' }}
-      </div>
-      <div v-else-if="serving === null" class="strip warn">{{ servingDetail }}</div>
-    </div>
-
-    <main id="main-content" ref="mainEl" class="page" tabindex="-1">
-      <RouterView :key="route.fullPath" />
-    </main>
-
-    <footer class="footer">
-      <div class="footer-inner">
-        <span>
-          CognitaNexus · 学术成果分享平台 · 当前口径
-          <NatureBadge :nature="scope.nature" />
-        </span>
-        <span class="mono">
-          <template v-if="publishedRevision !== null">
-            已发布修订 {{ publishedRevision }}
-            <template v-if="coreRevision !== null"> / 权威修订 {{ coreRevision }}</template>
-          </template>
-          <template v-else>水位未知</template>
-        </span>
-      </div>
-    </footer>
   </div>
 </template>

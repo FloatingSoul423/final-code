@@ -1,0 +1,35 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+controller [label="ClaimController
++submit(id,cmd,actor): ClaimDTO"];
+service [label="ClaimService
+-repo: ClaimRepository
+-uow: UnitOfWork
++submit(id,cmd,actor): ClaimDTO
++decide(id,decision,actor): ClaimDTO"];
+policy [label="«interface» IdentityVerifier
++verify(evidence): VerificationResult"];
+email [label="EmailVerifier
++verify(evidence): VerificationResult"];
+doc [label="DocumentVerifier
++verify(evidence): VerificationResult"];
+entity [label="Claim
+-id: UUID
+-state: ClaimState = DRAFT
+-version: int = 1
++submit(): void
++apply(result,grantable): void"];
+repo [label="«interface» ClaimRepository
++lock(id): Claim
++save(claim): void"];
+auth [label="AuthorizationService
++tryGrant(claim): GrantResult"];
+controller -> service [label="持有引用"];
+service -> policy [label="持有接口"];
+email -> policy [style=dashed,arrowhead=empty,label="实现"];
+doc -> policy [style=dashed,arrowhead=empty,label="实现"];
+service -> repo [label="持有接口"];
+service -> entity [style=dashed,label="局部依赖"];
+service -> auth [label="持有引用"];
+repo -> entity [style=dashed,label="返回/保存"];
+
+}

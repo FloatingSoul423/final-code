@@ -1,5 +1,6 @@
 package com.cognitanexus.core.catalog.application;
 
+import com.cognitanexus.core.catalog.application.CatalogRepositories.CitationRepository;
 import com.cognitanexus.core.catalog.application.CatalogRepositories.TopicRepository;
 import com.cognitanexus.core.catalog.application.CatalogRepositories.TopicRepository.TopicAssignment;
 import com.cognitanexus.core.catalog.domain.Contribution;
@@ -7,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -26,14 +28,25 @@ class PublicProjectionAssembler {
   private final CatalogRepositories.ContributionRepository contributions;
   private final CatalogRepositories.ScholarRepository scholars;
   private final TopicRepository topics;
+  private final CitationRepository citations;
 
   PublicProjectionAssembler(
       CatalogRepositories.ContributionRepository contributions,
       CatalogRepositories.ScholarRepository scholars,
       TopicRepository topics) {
+    this(contributions, scholars, topics, null);
+  }
+
+  @Autowired
+  PublicProjectionAssembler(
+      CatalogRepositories.ContributionRepository contributions,
+      CatalogRepositories.ScholarRepository scholars,
+      TopicRepository topics,
+      CitationRepository citations) {
     this.contributions = contributions;
     this.scholars = scholars;
     this.topics = topics;
+    this.citations = citations;
   }
 
   /**
@@ -90,5 +103,18 @@ class PublicProjectionAssembler {
   /** 只保留领域 id 的平铺列表，供不需要名称的调用点使用。 */
   List<String> topicIdsOf(String achievementId) {
     return topics.listTopicIdsOf(achievementId);
+  }
+
+  /** 本篇已解析到站内成果的被引 ID 列表，供 Query/Kùzu 增量同步 Cites 边（AD #4）。 */
+  List<String> citedAchievementIdsOf(String achievementId) {
+    if (citations == null) {
+      return List.of();
+    }
+    return citations.listResolvedReferences(achievementId).stream()
+        .map(CitationRepository.CitedWork::achievementId)
+        .filter(id -> id != null && !id.isBlank() && !id.equals(achievementId))
+        .distinct()
+        .sorted()
+        .toList();
   }
 }

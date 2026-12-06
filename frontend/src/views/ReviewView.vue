@@ -13,7 +13,7 @@
  */
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { adminApi } from '@/api'
+import { adminApi, aiApi, type AiOcrSuggestion } from '@/api'
 import { describeError } from '@/composables/useAsync'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 
@@ -28,6 +28,25 @@ const busy = ref('')
 const actionError = ref('')
 const actionCode = ref('')
 const actionNote = ref('')
+
+// AD #5: RapidOCR 认领材料核验辅助（严格 advisoryOnly=true，仅辅助人工核对，绝不自动通过）
+const ocrLoading = reactive<Record<string, boolean>>({})
+const ocrResults = reactive<Record<string, AiOcrSuggestion | null>>({})
+const ocrErrors = reactive<Record<string, string>>({})
+
+async function runOcrAssist(claimId: string, evidenceId: string, scholarName?: string) {
+  const key = `${claimId}:${evidenceId}`
+  ocrLoading[key] = true
+  ocrErrors[key] = ''
+  try {
+    ocrResults[key] = await aiApi.ocrClaimEvidence(claimId, evidenceId, scholarName || undefined)
+  } catch (cause) {
+    ocrResults[key] = null
+    ocrErrors[key] = describeError(cause).message
+  } finally {
+    ocrLoading[key] = false
+  }
+}
 
 const CLAIM_DECISIONS = [
   { value: 'APPROVE', label: '通过', cls: 'btn primary small' },
@@ -250,12 +269,68 @@ onMounted(loadAll)
               <div
                 v-for="item in evidenceOf(row)"
                 :key="String(item.id)"
-                style="margin-top: 5px"
+                style="margin-top: 8px; padding: 8px 10px; border: 1px solid var(--cn-hairline-soft, var(--rule)); border-radius: 8px; background: var(--cn-surface-subtle, var(--panel-alt))"
               >
-                <a :href="`/core${String(item.downloadUrl)}`">下载材料</a>
-                · {{ String(item.contentType) }} · {{ formatSize(Number(item.sizeBytes)) }}
-                · <span class="mono faint">{{ String(item.createdAt) }}</span>
-                · 指纹 <span class="mono faint">{{ String(item.contentHash).slice(0, 16) }}…</span>
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+                  <a :href="`/core${String(item.downloadUrl)}`">下载材料</a>
+                  <span>· {{ String(item.contentType) }} · {{ formatSize(Number(item.sizeBytes)) }}</span>
+                  <span class="mono faint">{{ String(item.createdAt) }}</span>
+                  <span class="mono faint">指纹 {{ String(item.contentHash).slice(0, 16) }}…</span>
+                  <button
+                    type="button"
+                    class="cn-btn-tonal small"
+                    :disabled="ocrLoading[`${String(row.id)}:${String(item.id)}`]"
+                    @click="runOcrAssist(String(row.id), String(item.id), String(row.scholarName ?? ''))"
+                  >
+                    {{ ocrLoading[`${String(row.id)}:${String(item.id)}`] ? 'RapidOCR 识别中…' : 'RapidOCR 辅助识别' }}
+                  </button>
+                </div>
+
+                <div v-if="ocrErrors[`${String(row.id)}:${String(item.id)}`]" class="notice warn tiny" style="margin: 8px 0 0">
+                  {{ ocrErrors[`${String(row.id)}:${String(item.id)}`] }}
+                </div>
+
+                <div
+                  v-if="ocrResults[`${String(row.id)}:${String(item.id)}`]"
+                  class="cn-ai-advisory"
+                  style="margin-top: 8px"
+                >
+                  <div class="cn-ai-advisory-head">
+                    <span class="cn-badge cn-badge--warn">AI 辅助建议 · advisoryOnly</span>
+                    <span class="tiny mono dim">
+                      {{ ocrResults[`${String(row.id)}:${String(item.id)}`]!.provider }} ·
+                      {{ ocrResults[`${String(row.id)}:${String(item.id)}`]!.lineCount }} 行 ·
+                      平均置信度 {{ (ocrResults[`${String(row.id)}:${String(item.id)}`]!.averageConfidence * 100).toFixed(1) }}%
+                    </span>
+                    <span
+                      :class="[
+                        'cn-badge',
+                        ocrResults[`${String(row.id)}:${String(item.id)}`]!.scholarNameMatched ? 'cn-badge--ok' : 'cn-badge--warn',
+                      ]"
+                    >
+                      {{ ocrResults[`${String(row.id)}:${String(item.id)}`]!.scholarNameMatched ? '命中目标学者姓名' : '未直接命中姓名' }}
+                    </span>
+                  </div>
+                  <div
+                    v-if="ocrResults[`${String(row.id)}:${String(item.id)}`]!.matchedKeywords.length"
+                    class="tiny"
+                    style="margin: 6px 0"
+                  >
+                    命中证明线索词：
+                    <span
+                      v-for="kw in ocrResults[`${String(row.id)}:${String(item.id)}`]!.matchedKeywords"
+                      :key="kw"
+                      class="cn-badge cn-badge--accent"
+                      style="margin-right: 4px"
+                    >
+                      {{ kw }}
+                    </span>
+                  </div>
+                  <pre class="pre" style="max-height: 150px; margin: 6px 0">{{
+                    ocrResults[`${String(row.id)}:${String(item.id)}`]!.extractedText || '（未识别出有效文字）'
+                  }}</pre>
+                  <div class="tiny faint">{{ ocrResults[`${String(row.id)}:${String(item.id)}`]!.disclaimer }}</div>
+                </div>
               </div>
             </div>
 

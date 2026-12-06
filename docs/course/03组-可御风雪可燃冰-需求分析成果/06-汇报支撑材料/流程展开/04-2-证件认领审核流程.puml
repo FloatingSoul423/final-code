@@ -1,0 +1,30 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam activityBackgroundColor #F4F8FC
+skinparam activityBorderColor #395A78
+title 证件认领审核子流程（一次核验）
+start
+:有审核权限的管理员查阅本轮证据与目标学者资料;
+:结合可靠来源核对申请人是否为目标学者，不能仅凭同名;
+if (存在未解决的身份或授权冲突？) then (是)
+ :形成争议建议及冲突依据;
+elseif (证据不足，需要补充？) then (是)
+ :形成需补充结论，列明所需证据;
+elseif (核验不支持认领，建议驳回？) then (是)
+ :形成驳回建议及理由;
+else (支持认领)
+ :形成支持认领结论及身份依据;
+endif
+:向认领主流程返回核验结论、审核人、时间及理由;
+stop
+note right
+本图表示一次核验，不变更申请状态、不建立授权、不清除证件原件。
+主流程统一记录申请状态；支持认领仍须无授权冲突才授予管理权。
+需补充时：等待补证，本轮审核结束；补证后重新进入本流程。
+有权审核者才能查阅证件；仅审核期间临时保存。
+主流程在通过或驳回后清除证件原件，摘要不含完整证件号码。
+end note
+@enduml

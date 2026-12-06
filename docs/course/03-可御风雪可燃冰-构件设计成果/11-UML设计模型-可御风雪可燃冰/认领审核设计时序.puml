@@ -1,0 +1,16 @@
+@startuml
+title 认领审核设计时序（Core 本地强事务）
+actor 审核管理员前端 as FE
+participant AdminClaimController as AC
+participant ClaimService as CS
+database "neo4j-core (:7687)" as DC
+participant Core受控材料目录 as DIR
+FE -> AC : POST /core/api/v1/admin/claims/{id}/decisions (Idempotency-Key)
+AC -> CS : 校验管理员会话、CSRF 与权限
+CS -> DC : [本地事务] 校验 Claim.version (冲突返回409) 与授权唯一性
+CS -> DC : 同事务写 APPROVED、ACTIVE 授权、AuditLog、ChangeLog
+DC --> CS : 事务提交成功
+CS -> DIR : 标记证件禁读并触发异步物理销毁
+CS --> AC : ClaimDecisionDTO
+AC --> FE : 200 OK
+@enduml

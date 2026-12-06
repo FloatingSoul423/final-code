@@ -1,0 +1,59 @@
+@startuml
+' 逻辑架构图：四层（展现/接入/应用与领域/数据）· 三服务 · 三图库
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+skinparam ArrowFontSize 10
+skinparam nodesep 40
+skinparam ranksep 36
+title CognitaNexus 逻辑架构（四层 · 三服务 · 三图库）
+<style>
+rectangle {
+  MinimumWidth 222
+  HorizontalAlignment center
+}
+</style>
+top to bottom direction
+package " " as L1 {
+  rectangle " \n公开检索 · 学者门户 · 成果详情\n \n " as UI
+  rectangle " \n管理后台（R7）\n采集 · 治理 · 核验 · 审核 · 账号\n " as ADM
+}
+package " " as L2 {
+  rectangle " \nNginx 统一接入\n静态资源 · 同源反向代理\n " as GW
+}
+package " " as L3 {
+  rectangle "Ingestion 采集服务\nR1 来源适配 · 限速 · 断点续采\nR2 暂存 · 结构校验\n不判重 · 不授权" as I
+  rectangle "Core 核心服务\nR6 认证与账号 · R4 门户与认领\nR2 清洗治理 · 去重消歧 · 发布\n授权/撤权 · 审计 · 变更日志" as C
+  rectangle "Query 查询服务\nR3 检索 · 排序 · 分页\nR5 统计 · 合作网络\n低峰定时同步 · 不写权威" as Q
+}
+package " " as L4 {
+  rectangle "采集图库（Ingestion 独占写）\n任务 · 检查点 · 暂存批次\n原始署名（不可重建）\n " as DI #F2F6FA
+  rectangle "核心图库（Core 独占写）\n账号 · 权威实体 · 来源证据\n认领 · 授权 · 审计 · 变更日志\n " as DC #F2F6FA
+  rectangle "查询图库（Query 独占写）\n同步批次 · 检索/统计/图投影\n双版本切换（可重建）\n " as DQ #F2F6FA
+}
+label "① 展现层｜仅经接入层访问" as T1
+label "② 接入层｜公网边界\n路径路由 · 按环境配置 TLS" as T2
+label "③ 应用与领域层｜应用边界\n依赖契约与端口 · 不得跨层直连" as T3
+label "④ 数据层｜数据边界\n图数据库独立账号 · 服务独占" as T4
+T1 -[hidden]left-> L1
+T2 -[hidden]right-> L2
+T3 -[hidden]right-> L3
+T4 -[hidden]right-> L4
+UI --> GW : HTTP(S)
+ADM --> GW
+GW --> I : 同步 · 采集指令\n失败不产生部分任务
+GW --> C : 同步 · 身份/门户/治理\n超时即失败，不降级
+GW --> Q : 同步 · 检索/统计/网络\n直接读取稳定发布版本
+I -right-> C : 同步 · 管理鉴权\n与幂等交接
+C -right-> Q : 低峰期定时批量/增量同步\n（不要求实时一致性）
+I --> DI : 独占读写
+C --> DC : 独占读写
+Q --> DQ : 独占读写
+legend bottom
+  <b>依赖规则</b>：层间单向依赖，不得反向或跨层直连；服务间只共享同步批次与接口契约。
+  <b>服务收敛</b>：七类职责 R1–R7 按数据所有权收敛为三个可部署服务；存储底座全面采用图数据库（Neo4j / 华为云 GES）。
+  <b>一致性策略</b>：Core 内部管理写操作保持本地强一致；公开论文与查询投影无需实时更新，在查询低峰期定时批量/增量同步，新旧版本原子切换。
+  <b>安全边界</b>：所有受控管理操作与私有证明材料访问直连 Core 实时鉴权，撤权即时生效；缓存与投影不参与写鉴权。
+endlegend
+@enduml

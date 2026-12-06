@@ -186,6 +186,16 @@ final class EventPayloadReader {
     return result;
   }
 
+  List<String> citedAchievementIds(Object raw, String selfId) {
+    List<String> out = new ArrayList<>();
+    for (String id : json.readStringList(raw)) {
+      if (id != null && !id.isBlank() && !id.equals(selfId) && !out.contains(id)) {
+        out.add(id);
+      }
+    }
+    return List.copyOf(out);
+  }
+
   /**
    * 由合格参与关系生成无序学者对。
    *

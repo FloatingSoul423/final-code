@@ -14,23 +14,21 @@ import java.util.Locale;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 认领材料的受控卷存储。
+ * 认领材料的受控存储（支持本地受控卷与 OCI / S3 兼容私有桶）。
  *
- * <p>依据：架构 V0.2 §10.4。规则：
+ * <p>依据：架构 V0.2 §10.4、docs/ops/oracle-object-storage.md。规则：
  *
  * <ol>
- *   <li>先写临时文件，校验类型、大小与魔数，再登记引用；失败时清理临时文件；
+ *   <li>先校验类型、大小与魔数，再落盘或写入私有 S3 {@code proofs/} 前缀，最后登记引用；
  *   <li>文件名使用随机内部标识，绝不使用上传文件名拼路径（避免路径穿越与编码问题）；
  *   <li>只允许 PDF / PNG / JPEG，拒绝压缩包与可执行内容；
- *   <li>文件不经静态目录暴露，下载必须经过核心服务鉴权代理。
+ *   <li>文件不经静态目录或公开桶暴露，下载必须经过核心服务鉴权代理，并支持到期清理。
  * </ol>
- *
- * <p>目录本身不是安全边界，因此这里不声称已具备完整的内容安全扫描能力；真实材料接入前
- * 仍需按 OQ03 确认审核标准与清理规则。
  */
 @Component
 public class EvidenceStorage {
@@ -43,9 +41,17 @@ public class EvidenceStorage {
   private static final long MAX_SIZE = ClaimEvidence.MAX_SIZE_BYTES;
 
   private final Path root;
+  private final S3ObjectStore s3;
 
-  public EvidenceStorage(@Value("${cn.storage.claim-evidence-dir}") String directory) {
+  public EvidenceStorage(String directory) {
+    this(directory, null);
+  }
+
+  @Autowired
+  public EvidenceStorage(
+      @Value("${cn.storage.claim-evidence-dir}") String directory, S3ObjectStore s3) {
     this.root = Path.of(directory).toAbsolutePath().normalize();
+    this.s3 = s3;
   }
 
   /**
@@ -73,25 +79,29 @@ public class EvidenceStorage {
     }
 
     String fileRef = Identifiers.next("evd") + extensionOf(detected);
-    try {
-      Files.createDirectories(root);
-    } catch (IOException ex) {
-      throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "材料存储目录不可用");
-    }
-
-    Path temp = root.resolve(fileRef + ".part");
-    Path target = root.resolve(fileRef);
-    try {
-      Files.write(temp, content, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-      Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
-    } catch (IOException ex) {
+    if (useS3()) {
+      s3.putObject(s3.proofKey(fileRef), content, detected);
+    } else {
       try {
-        Files.deleteIfExists(temp);
-      } catch (IOException cleanupFailure) {
-        log.warn("临时材料清理失败 file={}", temp.getFileName());
+        Files.createDirectories(root);
+      } catch (IOException ex) {
+        throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "材料存储目录不可用");
       }
-      log.error("材料写入失败 claimRequestId={}", claimRequestId, ex);
-      throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "材料写入失败，请稍后重试");
+
+      Path temp = root.resolve(fileRef + ".part");
+      Path target = root.resolve(fileRef);
+      try {
+        Files.write(temp, content, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+      } catch (IOException ex) {
+        try {
+          Files.deleteIfExists(temp);
+        } catch (IOException cleanupFailure) {
+          log.warn("临时材料清理失败 file={}", temp.getFileName());
+        }
+        log.error("材料写入失败 claimRequestId={}", claimRequestId, ex);
+        throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "材料写入失败，请稍后重试");
+      }
     }
 
     return new ClaimEvidence(
@@ -106,11 +116,10 @@ public class EvidenceStorage {
 
   /** 读取材料字节；供核心服务在鉴权后代理下载。 */
   public byte[] read(String fileRef) {
-    if (fileRef == null
-        || fileRef.contains("/")
-        || fileRef.contains("\\")
-        || fileRef.contains("..")) {
-      throw BusinessException.invalidArgument("材料引用不合法");
+    validateFileRef(fileRef);
+    if (useS3()) {
+      return s3.getObject(s3.proofKey(fileRef))
+          .orElseThrow(() -> BusinessException.notFound("材料不存在或已被清理"));
     }
     Path path = root.resolve(fileRef).normalize();
     if (!path.startsWith(root)) {
@@ -120,6 +129,38 @@ public class EvidenceStorage {
       return Files.readAllBytes(path);
     } catch (IOException ex) {
       throw BusinessException.notFound("材料不存在或已被清理");
+    }
+  }
+
+  /** 到期清理或回滚时删除材料文件；文件已不存在时幂等返回 false。 */
+  public boolean delete(String fileRef) {
+    validateFileRef(fileRef);
+    if (useS3()) {
+      return s3.deleteObject(s3.proofKey(fileRef));
+    }
+    Path path = root.resolve(fileRef).normalize();
+    if (!path.startsWith(root)) {
+      throw BusinessException.accessDenied("材料引用越界");
+    }
+    try {
+      return Files.deleteIfExists(path);
+    } catch (IOException ex) {
+      log.warn("清理本地材料失败 file={}", fileRef);
+      return false;
+    }
+  }
+
+  private boolean useS3() {
+    return s3 != null && s3.enabled();
+  }
+
+  private static void validateFileRef(String fileRef) {
+    if (fileRef == null
+        || fileRef.isBlank()
+        || fileRef.contains("/")
+        || fileRef.contains("\\")
+        || fileRef.contains("..")) {
+      throw BusinessException.invalidArgument("材料引用不合法");
     }
   }
 

@@ -1,0 +1,52 @@
+# 从仓库根目录与 compose.yaml 一起加载。
+services:
+  query-service:
+    environment:
+      CN_QUERY_ACTUATOR_ENDPOINTS: health,info,prometheus
+
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./ops/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/observability/kuzu-alerts.yml:/etc/prometheus/kuzu-alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - '127.0.0.1:${CN_PROMETHEUS_PORT:-9090}:9090'
+
+  alertmanager:
+    image: prom/alertmanager:v0.29.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./ops/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - '127.0.0.1:${CN_ALERTMANAGER_PORT:-9093}:9093'
+
+  grafana:
+    image: grafana/grafana:12.3.7
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${CN_GRAFANA_ADMIN_PASSWORD:?请设置监控专用 Grafana 管理口令}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+    volumes:
+      - ./ops/observability/grafana-prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./ops/observability/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/cognitanexus.yml:ro
+      - ./ops/observability/kuzu-dashboard.json:/var/lib/grafana/dashboards/kuzu.json:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - '127.0.0.1:${CN_GRAFANA_PORT:-3000}:3000'
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

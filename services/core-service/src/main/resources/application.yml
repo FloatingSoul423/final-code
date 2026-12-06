@@ -113,11 +113,48 @@ cn:
   governance:
     # 自动合并只允许稳定标识一致且证据相容；其余一律产生候选
     auto-merge-requires-stable-identifier: true
+  catalog:
+    full-text:
+      allowed-hosts: ${CN_FULL_TEXT_ALLOWED_HOSTS:}
+      allowed-licenses: ${CN_FULL_TEXT_ALLOWED_LICENSES:}
   storage:
     claim-evidence-dir: ${CN_CLAIM_EVIDENCE_DIR:D:/dev-tools/cn-storage/claim-evidence}
+    claim-evidence-cleanup-enabled: ${CN_CLAIM_EVIDENCE_CLEANUP_ENABLED:false}
+    claim-evidence-retention-days: ${CN_CLAIM_EVIDENCE_RETENTION_DAYS:90}
     # 头像与认领材料分目录：前者匿名可读、后者必须鉴权。放在同一个目录里，
     # 任何一次「把目录挂成静态资源」的运维改动都会顺带公开认领材料。
     scholar-avatar-dir: ${CN_SCHOLAR_AVATAR_DIR:D:/dev-tools/cn-storage/scholar-avatar}
+    s3:
+      enabled: ${CN_STORAGE_S3_ENABLED:false}
+      endpoint: ${S3_ENDPOINT:}
+      region: ${S3_REGION:}
+      bucket: ${S3_BUCKET:}
+      access-key: ${S3_ACCESS_KEY:}
+      secret-key: ${S3_SECRET_KEY:}
+      proofs-prefix: ${CN_STORAGE_S3_PROOFS_PREFIX:proofs}
+      timeout-ms: ${CN_STORAGE_S3_TIMEOUT_MS:15000}
+  ai:
+    ocr:
+      enabled: ${CN_OCR_ENABLED:false}
+      base-url: ${CN_OCR_BASE_URL:http://127.0.0.1:8091}
+      timeout-ms: ${CN_OCR_TIMEOUT_MS:15000}
+    ollama:
+      enabled: ${CN_OLLAMA_ENABLED:false}
+      base-url: ${CN_OLLAMA_BASE_URL:http://127.0.0.1:11434}
+      model: ${CN_OLLAMA_MODEL:qwen2.5:7b}
+      timeout-ms: ${CN_OLLAMA_TIMEOUT_MS:25000}
+  mail:
+    smtp:
+      enabled: ${SMTP_ENABLED:false}
+      host: ${SMTP_HOST:smtp.qq.com}
+      port: ${SMTP_PORT:465}
+      username: ${SMTP_USERNAME:}
+      password: ${SMTP_PASSWORD:}
+      timeout-ms: ${SMTP_TIMEOUT_MS:10000}
+    outbox:
+      poll-interval-ms: ${CN_MAIL_OUTBOX_POLL_MS:5000}
+      initial-delay-ms: ${CN_MAIL_OUTBOX_INITIAL_DELAY_MS:10000}
+      max-attempts: ${CN_MAIL_OUTBOX_MAX_ATTEMPTS:5}
   paging:
     default-page-size: 20
     max-page-size: 100

@@ -1,0 +1,16 @@
+digraph G { graph [rankdir=TB,bgcolor="white",pad="0.25",nodesep="0.4",ranksep="0.6"]; node [shape=box,fontname="Noto Sans CJK SC",fontsize=13,margin="0.15,0.10"]; edge [fontname="Noto Sans CJK SC",fontsize=11];
+scholar [label="学者\nscholar"];
+employment [label="任职\nemployment"];
+institution [label="机构\ninstitution"];
+field [label="领域\nfield"];
+scholar_field [label="学者领域\nscholar_field"];
+work_field [label="成果领域\nwork_field"];
+work [label="成果\nwork"];
+scholar -> employment [dir=none,label="1 : 0..*"];
+institution -> employment [dir=none,label="1 : 0..*"];
+scholar -> scholar_field [dir=none,label="1 : 0..*"];
+field -> scholar_field [dir=none,label="1 : 0..*"];
+field -> work_field [dir=none,label="1 : 0..*"];
+work -> work_field [dir=none,label="1 : 0..*"];
+field -> field [dir=none,label="父0..1 : 子0..*"];
+}

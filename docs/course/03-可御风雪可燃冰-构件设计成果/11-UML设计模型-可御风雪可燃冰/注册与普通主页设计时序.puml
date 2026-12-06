@@ -1,0 +1,15 @@
+@startuml
+title 用户注册与普通个人主页同生设计时序
+actor 浏览器前端 as FE
+participant AuthController as AC
+participant AuthService as AS
+database "neo4j-core (:7687)" as DC
+database "Redis 会话 (:6379)" as RS
+FE -> AC : POST /core/api/v1/auth/register
+AC -> AS : 校验邮箱、密码与验证码
+AS -> DC : [本地事务] 创建 UserAccount -[:HAS_PROFILE]-> UserProfile
+DC --> AS : 提交成功 (邮箱重复返回 409)
+AS -> RS : 写入初始会话
+AS --> AC : AccountProfileDTO
+AC --> FE : 201 Created + HttpOnly Cookie
+@enduml

@@ -10,9 +10,9 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { queryApi } from '@/api'
+import { aiApi, queryApi, type AiHotspotSummarySuggestion } from '@/api'
 import { useScopeStore } from '@/stores/scope'
-import { useAsync } from '@/composables/useAsync'
+import { describeError, useAsync } from '@/composables/useAsync'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 
 const scope = useScopeStore()
@@ -92,6 +92,34 @@ function span(item: HotspotItem): string {
   return `${item.firstYear ?? '?'}–${item.lastYear ?? '?'}`
 }
 
+// AD #5: Ollama 热点摘要辅助（严格 advisoryOnly=true，基于当前真实统计计数生成）
+const aiSummaryLoading = ref(false)
+const aiSummaryError = ref('')
+const aiSummary = ref<AiHotspotSummarySuggestion | null>(null)
+
+async function generateAiSummary() {
+  if (items.value.length === 0) return
+  aiSummaryLoading.value = true
+  aiSummaryError.value = ''
+  try {
+    aiSummary.value = await aiApi.hotspotSummary({
+      dataNature: scope.nature,
+      yearFrom: yearFrom.value ? Number(yearFrom.value) : null,
+      yearTo: yearTo.value ? Number(yearTo.value) : null,
+      keywords: items.value.slice(0, 20).map((it) => ({
+        keyword: it.canonicalNameKnown === false ? it.topicId : (it.canonicalName ?? it.topicId),
+        count: it.achievements,
+        peakYear: it.lastYear ?? null,
+      })),
+    })
+  } catch (cause) {
+    aiSummary.value = null
+    aiSummaryError.value = describeError(cause).message
+  } finally {
+    aiSummaryLoading.value = false
+  }
+}
+
 onMounted(hotspots.run)
 </script>
 
@@ -144,7 +172,36 @@ onMounted(hotspots.run)
       <div class="panel">
         <div class="panel-head">
           <h2>活跃领域 Top {{ items.length }}</h2>
-          <span class="tiny faint">计数降序；计数相同时按规范词升序</span>
+          <div class="btn-row">
+            <span class="tiny faint">计数降序；计数相同时按规范词升序</span>
+            <button
+              type="button"
+              class="cn-btn-tonal small"
+              :disabled="aiSummaryLoading || items.length === 0"
+              @click="generateAiSummary"
+            >
+              {{ aiSummaryLoading ? 'Ollama 生成摘要中…' : 'AI 热点摘要（仅建议）' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="aiSummaryError" class="panel-body" style="padding-bottom: 0">
+          <div class="notice warn tiny" style="margin-bottom: 0">{{ aiSummaryError }}</div>
+        </div>
+        <div v-if="aiSummary" class="panel-body" style="padding-bottom: 0">
+          <div class="cn-ai-advisory">
+            <div class="cn-ai-advisory-head">
+              <span class="cn-badge cn-badge--warn">AI 摘要建议 · advisoryOnly</span>
+              <span class="tiny mono dim">{{ aiSummary.provider }} · {{ aiSummary.model }}</span>
+            </div>
+            <p class="small" style="margin: 8px 0">{{ aiSummary.summary }}</p>
+            <ul v-if="aiSummary.highlights.length" class="small" style="margin: 0 0 6px; padding-left: 18px">
+              <li v-for="(hl, idx) in aiSummary.highlights" :key="idx">{{ hl }}</li>
+            </ul>
+            <div v-if="aiSummary.citedKeywords.length" class="tiny dim">
+              引用领域词：{{ aiSummary.citedKeywords.join('、') }}
+            </div>
+            <div class="tiny faint" style="margin-top: 4px">{{ aiSummary.disclaimer }}</div>
+          </div>
         </div>
         <div class="panel-body tight">
           <div class="scroll-x">

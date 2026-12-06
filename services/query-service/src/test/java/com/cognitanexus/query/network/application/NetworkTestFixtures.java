@@ -88,6 +88,13 @@ final class NetworkTestFixtures {
   /** PG 侧 Mapper 桩：按 frontier 过滤边，行为与真实 SQL 的「两端各查一支再合并」等价。 */
   static NetworkMapper mapper(List<EdgeRow> edges) {
     NetworkMapper mapper = mock(NetworkMapper.class);
+    when(mapper.firstEvidence(anyString(), anyString(), anyString(), any(), any(), any()))
+        .thenAnswer(
+            invocation ->
+                new NetworkMapper.EvidenceRow(
+                    "w-" + invocation.getArgument(1) + "-" + invocation.getArgument(2) + "-0",
+                    "Title 0",
+                    "REAL"));
     when(mapper.listScholarNames(anyString(), anyList()))
         .thenAnswer(
             invocation -> {
@@ -185,7 +192,8 @@ final class NetworkTestFixtures {
   static GraphCollaborationEdge graphEdge(String a, String b, int strength) {
     List<GraphWorkEvidence> evidence = new ArrayList<>();
     for (int i = 0; i < Math.max(strength, 1); i++) {
-      evidence.add(new GraphWorkEvidence("w-" + a + "-" + b + "-" + i, "Title " + i, "REAL"));
+      String pair = a.compareTo(b) < 0 ? a + "-" + b : b + "-" + a;
+      evidence.add(new GraphWorkEvidence("w-" + pair + "-" + i, "Title " + i, "REAL"));
     }
     int effective = Math.max(strength, 1);
     return new GraphCollaborationEdge(a, b, effective, evidence);

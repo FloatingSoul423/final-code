@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,7 +52,7 @@ public class NetworkGraphQueryService implements GraphNetworkBackend {
   private final CollaborationGraphService graphs;
   private final NetworkMapper mapper;
   private final ProjectionProperties projectionProperties;
-  private final ProjectionWatermarkGuard watermarkGuard;
+  private final BiFunction<Long, String, GraphProjectionStatus> watermarkGuard;
 
   public NetworkGraphQueryService(
       CollaborationGraphService graphs,
@@ -59,12 +60,20 @@ public class NetworkGraphQueryService implements GraphNetworkBackend {
       ProjectionProperties projectionProperties,
       Neo4jGraphProperties graphProperties,
       ProjectionWatermarkGuard watermarkGuard) {
+    this(graphs, mapper, projectionProperties, watermarkGuard::evaluate);
+    warnOnLimitMismatch(projectionProperties, graphProperties);
+  }
+
+  public NetworkGraphQueryService(
+      CollaborationGraphService graphs,
+      NetworkMapper mapper,
+      ProjectionProperties projectionProperties,
+      BiFunction<Long, String, GraphProjectionStatus> watermarkGuard) {
     this.graphs = Objects.requireNonNull(graphs, "graphs");
     this.mapper = Objects.requireNonNull(mapper, "mapper");
     this.projectionProperties =
         Objects.requireNonNull(projectionProperties, "projectionProperties");
     this.watermarkGuard = Objects.requireNonNull(watermarkGuard, "watermarkGuard");
-    warnOnLimitMismatch(projectionProperties, graphProperties);
   }
 
   /**
@@ -101,7 +110,7 @@ public class NetworkGraphQueryService implements GraphNetworkBackend {
 
   @Override
   public GraphProjectionStatus status(long authoritativeRevision, String authoritativeGeneration) {
-    return watermarkGuard.evaluate(authoritativeRevision, authoritativeGeneration);
+    return watermarkGuard.apply(authoritativeRevision, authoritativeGeneration);
   }
 
   @Override
@@ -144,9 +153,18 @@ public class NetworkGraphQueryService implements GraphNetworkBackend {
       String to,
       GraphFilterCriteria criteria) {
     GraphFilterCriteria effective = criteria == null ? GraphFilterCriteria.realOnly() : criteria;
-    String generation = barrier.activeGeneration();
     GraphPathResult result =
         graphs.shortestPath(from, to, effective, projectionProperties.graphBudgetMillis());
+    return formatShortestPath(barrier, from, to, effective, result);
+  }
+
+  public Map<String, Object> formatShortestPath(
+      PublicBarrierGuard.BarrierSnapshot barrier,
+      String from,
+      String to,
+      GraphFilterCriteria effective,
+      GraphPathResult result) {
+    String generation = barrier.activeGeneration();
     Map<String, Object> data = base(barrier, effective);
     data.put("from", from);
     data.put("to", to);
@@ -184,6 +202,18 @@ public class NetworkGraphQueryService implements GraphNetworkBackend {
     data.put("hops", result.hops());
     data.put("path", result.path());
     data.put("pathNodes", NetworkResponseBuilder.nodeViews(mapper, generation, result.path()));
+    List<Map<String, Object>> evidence = new ArrayList<>();
+    for (int hop = 0; hop < result.hopEdges().size(); hop++) {
+      var work = result.hopEdges().get(hop).evidence().getFirst();
+      evidence.add(
+          NetworkResponseBuilder.evidence(
+              result.path().get(hop),
+              result.path().get(hop + 1),
+              work.workId(),
+              work.title(),
+              work.dataOrigin()));
+    }
+    data.put("hopEvidence", evidence);
     data.put(
         "withinLimits",
         NetworkResponseBuilder.withinLimits(result.loadedNodes(), result.loadedEdges()));

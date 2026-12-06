@@ -1,0 +1,48 @@
+@startuml
+skinparam defaultFontName "Noto Sans CJK SC"
+skinparam defaultFontSize 15
+skinparam dpi 120
+skinparam shadowing false
+skinparam activityBackgroundColor #F4F8FC
+skinparam activityBorderColor #395A78
+title 原始署名与学者的邮箱匹配流程\n业务讨论修订稿 · 2026-10-28
+start
+:保留成果参与者的原始署名、角色、邮箱、单位及来源依据;
+if (可靠来源明确邮箱属于该个人？) then (是)
+ if (公共/共享邮箱或其他身份信息明显冲突？) then (是)
+  :保留未匹配署名及冲突事实，登记人工身份核验;
+  stop
+ else (否)
+  :按来源个人邮箱查找学者档案;
+  if (唯一匹配且身份信息无冲突？) then (是)
+   if (该学者与本成果的关联已经被排除？) then (是)
+    :保留排除记录，不由采集自动恢复;
+    stop
+   else (否)
+    :将参与记录关联已有学者，记自动关联和依据;
+   endif
+  else (否)
+   if (没有匹配、个人身份明确且无冲突？) then (是)
+    :建立独立未认领学者档案，并关联原始参与记录;
+   else (多匹配或有疑点)
+    :保留未匹配署名及候选，登记人工身份核验;
+    stop
+   endif
+  endif
+ endif
+else (否/邮箱缺失)
+ :保留原始署名；不能只凭同名或论文通讯邮箱强配所有作者;
+ :无法可靠判定时保留未匹配，必要时登记人工核验;
+ stop
+endif
+:保存匹配依据，不将自动关联冒充本人确认;
+stop
+note right
+不依赖作者已注册或认领。
+用户自行填写的联系邮箱不构成独立的可靠来源依据。
+来源相同个人邮箱用于整理学术身份；
+账号认领还要验证码证明邮箱控制权。
+无邮箱时仍保留署名，不承诺仅姓名自动匹配。
+人工核验后按结论关联/收录或继续保留未匹配记录。
+end note
+@enduml

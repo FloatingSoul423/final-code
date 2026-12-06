@@ -1,5 +1,7 @@
 package com.cognitanexus.query.platform.security;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,9 +37,12 @@ public class InternalServiceTokenFilter extends OncePerRequestFilter {
   private static final Logger log = LoggerFactory.getLogger(InternalServiceTokenFilter.class);
 
   private final InternalServiceTokenProperties properties;
+  private final Counter denied;
 
-  public InternalServiceTokenFilter(InternalServiceTokenProperties properties) {
+  public InternalServiceTokenFilter(
+      InternalServiceTokenProperties properties, MeterRegistry meters) {
     this.properties = properties;
+    this.denied = meters.counter("cn.query.internal.denied");
   }
 
   @Override
@@ -53,6 +58,7 @@ public class InternalServiceTokenFilter extends OncePerRequestFilter {
     String token = request.getHeader(QuerySecurity.HEADER_SERVICE_TOKEN);
 
     if (!properties.accepts(serviceName, token)) {
+      denied.increment();
       log.warn(
           "内部端点被拒绝 path={} serviceName={} configured={}",
           request.getRequestURI(),

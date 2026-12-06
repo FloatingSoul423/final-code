@@ -34,7 +34,11 @@ public enum GraphQueryMode {
   NEO4J_WITH_PG_FALLBACK,
 
   /** 强制图库，任何降级条件显式失败。 */
-  NEO4J_STRICT;
+  NEO4J_STRICT,
+
+  KUZU_SHADOW_COMPARE,
+  KUZU_WITH_PG_FALLBACK,
+  KUZU_STRICT;
 
   /**
    * 解析配置值。
@@ -62,16 +66,20 @@ public enum GraphQueryMode {
 
   /** 该模式是否由图库提供返回结果（对照模式下 PG 才是权威返回）。 */
   public boolean servesFromGraph() {
-    return this == NEO4J_WITH_PG_FALLBACK || this == NEO4J_STRICT;
+    return this == NEO4J_WITH_PG_FALLBACK || this == KUZU_WITH_PG_FALLBACK || requiresGraph();
   }
 
   /** 该模式是否必须连接图库（缺图库 Bean 时不能静默降级）。 */
   public boolean requiresGraph() {
-    return this == NEO4J_STRICT;
+    return this == NEO4J_STRICT || this == KUZU_STRICT;
   }
 
   /** 该模式是否执行新旧查询对照。 */
   public boolean shadows() {
-    return this == SHADOW_COMPARE;
+    return this == SHADOW_COMPARE || this == KUZU_SHADOW_COMPARE;
+  }
+
+  public boolean usesKuzu() {
+    return this == KUZU_SHADOW_COMPARE || this == KUZU_WITH_PG_FALLBACK || this == KUZU_STRICT;
   }
 }

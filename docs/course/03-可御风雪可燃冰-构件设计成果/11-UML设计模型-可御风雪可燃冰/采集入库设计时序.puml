@@ -1,0 +1,18 @@
+@startuml
+title 采集入库与跨库幂等交接设计时序（无跨库事务）
+participant CollectionWorker as W
+participant 外部公开来源 as EXT
+database "neo4j-ingestion (:7688)" as DI
+participant "Core HandoffAPI (:8081)" as C
+database "neo4j-core (:7687)" as DC
+W -> DI : [本地事务T1] 校验租约/fence并读取检查点
+W -> EXT : 令牌桶限速拉取批次
+EXT --> W : 原始批次
+W -> DI : [本地事务T2] 写 StagingBatch(PENDING_HANDOFF) 与去重快照
+W -> C : POST /core/internal/batches (服务凭据 + Idempotency-Key)
+C -> DC : [本地事务T3] 幂等判重、更新权威节点/边、写 ChangeLog
+DC --> C : T3 提交成功
+C --> W : 200 OK (批次受理回执)
+W -> DI : [本地事务T4] 推进检查点并置 HANDED_OFF
+note over W : 步骤5~9任意失败均不推进检查点，后台按同幂等键补偿重试
+@enduml

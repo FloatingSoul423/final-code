@@ -35,6 +35,7 @@ ops/restore/
 .env
 .env.*
 !.env.example
+.local/
 
 # 编辑器与系统
 .idea/
