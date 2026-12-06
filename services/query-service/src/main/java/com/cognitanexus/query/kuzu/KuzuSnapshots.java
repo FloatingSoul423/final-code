@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +39,7 @@ public final class KuzuSnapshots implements AutoCloseable {
   private final boolean incremental;
   private final boolean luceneEnabled;
   private final Object activeLock = new Object();
-  private Snapshot active;
+  private volatile Snapshot active;
   private boolean closed;
 
   public KuzuSnapshots(Path root, long bufferBytes, long timeoutMillis, int maxConcurrentSearches) {
@@ -470,21 +471,18 @@ public final class KuzuSnapshots implements AutoCloseable {
   }
 
   Optional<KuzuSnapshotBuilder.Version> currentVersion() {
-    synchronized (activeLock) {
-      return active == null ? Optional.empty() : Optional.of(active.version);
-    }
+    Snapshot current = active;
+    return current == null ? Optional.empty() : Optional.of(current.version);
   }
 
   boolean hasGraphScopes() {
-    synchronized (activeLock) {
-      return active != null && active.capabilities.graphScopes();
-    }
+    Snapshot current = active;
+    return current != null && current.capabilities.graphScopes();
   }
 
   boolean isLuceneActive() {
-    synchronized (activeLock) {
-      return luceneEnabled && active != null && active.luceneUsable && active.lucene != null;
-    }
+    Snapshot current = active;
+    return luceneEnabled && current != null && current.luceneUsable && current.lucene != null;
   }
 
   String snapshotId(String generation, long revision) {
@@ -548,12 +546,14 @@ public final class KuzuSnapshots implements AutoCloseable {
   }
 
   private Snapshot acquire(KuzuSnapshotBuilder.Version expected) {
-    synchronized (activeLock) {
-      if (active == null || !active.version.equals(expected)) {
+    while (true) {
+      Snapshot current = active;
+      if (current == null || !current.version.equals(expected)) {
         throw versionMismatch();
       }
-      active.retain();
-      return active;
+      if (current.tryRetain()) {
+        return current;
+      }
     }
   }
 
@@ -611,7 +611,7 @@ public final class KuzuSnapshots implements AutoCloseable {
     private volatile boolean luceneUsable;
     private volatile KuzuSnapshotBuilder.Version version;
     private volatile KuzuSnapshotBuilder.SnapshotCapabilities capabilities;
-    private int leases = 1;
+    private final AtomicInteger leases = new AtomicInteger(1);
 
     private Snapshot(
         String id,
@@ -627,13 +627,21 @@ public final class KuzuSnapshots implements AutoCloseable {
       this.luceneUsable = lucene != null;
     }
 
-    private synchronized void retain() {
-      leases++;
+    private boolean tryRetain() {
+      while (true) {
+        int current = leases.get();
+        if (current <= 0) {
+          return false;
+        }
+        if (leases.compareAndSet(current, current + 1)) {
+          return true;
+        }
+      }
     }
 
     @Override
-    public synchronized void close() {
-      if (--leases == 0) {
+    public void close() {
+      if (leases.decrementAndGet() == 0) {
         if (lucene != null) {
           lucene.close();
         }

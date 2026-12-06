@@ -1,5 +1,7 @@
 package com.cognitanexus.query.kuzu;
 
+import com.cognitanexus.query.consistency.PublicBarrierGuard.BarrierSnapshot;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kuzudb.Connection;
 import com.kuzudb.Database;
 import com.kuzudb.KuzuList;
@@ -7,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -14,9 +17,14 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
 
 /** 从同一发布版本的 Parquet 重建可独立打开的 Query 快照。 */
@@ -39,19 +47,21 @@ public final class KuzuSnapshotBuilder {
     boolean publishing = "publish".equals(cmd);
     boolean benchmarking = "bench".equals(cmd);
     boolean benchmarkingLucene = "bench-lucene".equals(cmd);
+    boolean benchmarkingScale = "bench-scale".equals(cmd);
     if (!((building || buildingTables) && (args.length == 4 || args.length == 5))
         && !(buildingFts && (args.length == 4 || args.length == 5))
         && !(buildingFinalize && (args.length == 5 || args.length == 6))
         && !(buildingLucene && (args.length == 4 || args.length == 5))
         && !(publishing && args.length == 4)
-        && !((benchmarking || benchmarkingLucene) && (args.length == 3 || args.length == 4))) {
+        && !((benchmarking || benchmarkingLucene || benchmarkingScale)
+            && (args.length == 3 || args.length == 4))) {
       throw new IllegalArgumentException(
           "Usage: build|build-tables <snapshot-root> <parquet-directory> <buffer-mib> [threads] | "
               + "build-fts <snapshot-root> <snapshot-id> <buffer-mib> [threads] | "
               + "build-finalize <snapshot-root> <snapshot-id> <parquet-directory> <buffer-mib> [threads] | "
               + "build-lucene <snapshot-root> <snapshot-id> <parquet-directory> [threads] | "
               + "publish <snapshot-root> <snapshot-id> <buffer-mib> | "
-              + "bench|bench-lucene <snapshot-root> <buffer-mib> [query-threads]");
+              + "bench|bench-lucene|bench-scale <snapshot-root> <buffer-mib> [query-threads]");
     }
     Path root = Path.of(args[1]);
     if (buildingLucene) {
@@ -66,7 +76,8 @@ public final class KuzuSnapshotBuilder {
       System.out.println("LUCENE_BUILT snapshot=" + args[2] + " docs=" + docs);
       return;
     }
-    int bufIdx = (benchmarking || benchmarkingLucene) ? 2 : (buildingFinalize ? 4 : 3);
+    int bufIdx =
+        (benchmarking || benchmarkingLucene || benchmarkingScale) ? 2 : (buildingFinalize ? 4 : 3);
     long buffer = Math.multiplyExact(Long.parseLong(args[bufIdx]), 1024L * 1024L);
     if (buffer <= 0) {
       throw new IllegalArgumentException("buffer-mib must be positive");
@@ -101,6 +112,13 @@ public final class KuzuSnapshotBuilder {
         throw new IllegalArgumentException("query-threads must be positive");
       }
       benchLucene(root, buffer, queryThreads);
+    } else if (benchmarkingScale) {
+      int queryThreads =
+          args.length == 4 ? Integer.parseInt(args[3]) : KuzuSnapshots.DEFAULT_QUERY_THREADS;
+      if (queryThreads < 1) {
+        throw new IllegalArgumentException("query-threads must be positive");
+      }
+      benchScale(root, buffer, queryThreads);
     } else {
       int queryThreads =
           args.length == 4 ? Integer.parseInt(args[3]) : KuzuSnapshots.DEFAULT_QUERY_THREADS;
@@ -783,6 +801,662 @@ public final class KuzuSnapshotBuilder {
           vus,
           1000);
       logProcessMemory("LUCENE_AFTER_100VU");
+    }
+  }
+
+  /**
+   * 千级/万级虚拟线程高并发基准（Java 21 Virtual Threads）：分层透明报告 0% 缓存原始引擎极限、
+   * 真实 Zipf+L1+Singleflight 持续并发（1,000 VU / 10,000 VU）与 10,000 VU 冷缓存瞬时洪峰。
+   */
+  static void benchScale(Path root, long bufferBytes, int queryThreads) throws IOException {
+    try (var snapshots =
+        new KuzuSnapshots(root, bufferBytes, 30_000L, 2, false, queryThreads, 25_000L, true)) {
+      snapshots.refresh();
+      Version version = snapshots.currentVersion().orElseThrow();
+      String snapId = snapshots.snapshotId(version.generation(), version.revision());
+      BarrierSnapshot barrier =
+          new BarrierSnapshot(
+              version.revision(),
+              version.revision(),
+              version.revision(),
+              version.revision(),
+              version.generation());
+      System.out.printf(
+          "BENCH_SCALE_INIT snapshot=%s generation=%s revision=%d luceneActive=%s bufferMiB=%d queryThreads=%d cpus=%d%n",
+          snapId,
+          version.generation(),
+          version.revision(),
+          snapshots.isLuceneActive(),
+          bufferBytes / (1024L * 1024L),
+          queryThreads,
+          Runtime.getRuntime().availableProcessors());
+      if (!snapshots.isLuceneActive()) {
+        throw new IllegalStateException("Companion Lucene index is not active for " + snapId);
+      }
+
+      List<String> sampleWorks =
+          snapshots.readFast(
+              version.generation(),
+              version.revision(),
+              conn -> {
+                List<String> ids = new ArrayList<>();
+                try (var res = conn.query("MATCH (w:Work) RETURN w.id LIMIT 10")) {
+                  KuzuCypher.check(res);
+                  while (res.hasNext()) {
+                    try (var row = res.getNext();
+                        var v = row.getValue(0)) {
+                      String wid = v.getValue();
+                      if (wid != null && !wid.isBlank()) {
+                        ids.add(wid);
+                      }
+                    }
+                  }
+                }
+                return ids;
+              });
+      if (sampleWorks.isEmpty()) {
+        throw new IllegalStateException("No sample works found in snapshot " + snapId);
+      }
+
+      String[] hotTerms = {
+        "neural network",
+        "machine learning",
+        "graph database",
+        "quantum computing",
+        "transformer attention",
+        "breast cancer",
+        "protein folding",
+        "climate change",
+        "reinforcement learning",
+        "single cell rna",
+        "black hole",
+        "battery lithium",
+        "natural language processing",
+        "computer vision",
+        "distributed systems",
+        "gene editing crispr",
+        "solar cell perovskite",
+        "autonomous driving",
+        "federated learning",
+        "large language model",
+        "deep learning medical",
+        "blockchain consensus",
+        "robotics manipulation",
+        "drug discovery",
+        "semiconductor silicon",
+        "alzheimer disease",
+        "carbon capture",
+        "superconductor graphene",
+        "knowledge graph",
+        "edge computing",
+        "differential privacy",
+        "microbiome gut",
+        "quantum cryptography",
+        "photovoltaic efficiency",
+        "speech recognition",
+        "cancer immunotherapy",
+        "molecular dynamics",
+        "database indexing",
+        "wireless communication",
+        "autonomous navigation",
+        "magnetic resonance",
+        "stem cell therapy",
+        "catalyst hydrogen",
+        "satellite remote sensing",
+        "compiler optimization",
+        "formal verification",
+        "causal inference",
+        "multimodal learning",
+        "diffusion model",
+        "sparse matrix"
+      };
+      String[] tailModifiers = {
+        "analysis",
+        "optimization",
+        "survey",
+        "framework",
+        "detection",
+        "synthesis",
+        "simulation",
+        "prediction",
+        "classification",
+        "architecture",
+        "benchmark",
+        "evaluation",
+        "dynamics",
+        "mechanism",
+        "modeling",
+        "design",
+        "algorithm",
+        "system",
+        "method",
+        "review"
+      };
+
+      // 预热热索引页与 10 条详情样本，使稳态压测反映真实运行态 OS Page Cache
+      long tw = System.nanoTime();
+      for (int i = 0; i < 25; i++) {
+        var q = new KuzuSearchQuery(hotTerms[i], "REAL", null, null, null, 20);
+        snapshots.searchWithMode(version.generation(), version.revision(), snapId, q, null, 21);
+      }
+      for (String wid : sampleWorks) {
+        snapshots.readFastSession(
+            version.generation(),
+            version.revision(),
+            snapId,
+            session ->
+                KuzuWorkLookup.find(
+                    session.connection(), wid, "REAL", version.revision(), session.capabilities()));
+      }
+      System.out.printf(
+          "BENCH_SCALE_WARMUP queries=25 details=%d ms=%.2f%n",
+          sampleWorks.size(), (System.nanoTime() - tw) / 1_000_000.0);
+      logProcessMemory("SCALE_AFTER_WARMUP");
+
+      // Tier 1A: 1,000 VU 纯 Lucene 原始 0% 缓存极限（每 VU 2 请求 = 2,000 未缓存请求，零思考时间）
+      runScaleRawBurst(
+          "1000VU_LUCENE_RAW",
+          snapshots,
+          version,
+          snapId,
+          hotTerms,
+          tailModifiers,
+          sampleWorks,
+          1000,
+          2,
+          0.0);
+      // Tier 1B: 1,000 VU 混合原始 0% 缓存极限（80% Lucene + 20% Kùzu 详情，2,000 请求，零思考时间）
+      runScaleRawBurst(
+          "1000VU_MIXED_RAW",
+          snapshots,
+          version,
+          snapId,
+          hotTerms,
+          tailModifiers,
+          sampleWorks,
+          1000,
+          2,
+          0.20);
+      logProcessMemory("SCALE_AFTER_1000VU_RAW");
+
+      // Tier 2: 1,000 活跃并发用户持续 10s（1s 平均思考时间，80% 搜索[80% Zipf 热词 + 20% 未缓存长尾] + 20% 详情）
+      runScaleRealisticSustained(
+          "1000VU_REALISTIC_10S",
+          snapshots,
+          barrier,
+          version,
+          snapId,
+          hotTerms,
+          tailModifiers,
+          sampleWorks,
+          1000,
+          10,
+          500,
+          1500,
+          0.20,
+          0.80,
+          1024);
+      logProcessMemory("SCALE_AFTER_1000VU_REALISTIC");
+
+      // Tier 3: 10,000 活跃并发用户持续 10s（4s 平均思考时间，85% 搜索[85% Zipf 热词 + 15% 未缓存长尾] + 15% 详情）
+      runScaleRealisticSustained(
+          "10000VU_REALISTIC_10S",
+          snapshots,
+          barrier,
+          version,
+          snapId,
+          hotTerms,
+          tailModifiers,
+          sampleWorks,
+          10_000,
+          10,
+          2000,
+          6000,
+          0.15,
+          0.85,
+          2048);
+      logProcessMemory("SCALE_AFTER_10000VU_REALISTIC");
+
+      // Tier 4A: 10,000 VU 纯热点冷缓存击穿（0 思考时间、空缓存同时释放 10,000 虚拟线程打向 50 个冷热键）
+      runScaleTsunamiBurst(
+          "10000VU_HOT_STAMPEDE", snapshots, barrier, snapId, hotTerms, tailModifiers, 10_000, 0.0);
+      // Tier 4B: 10,000 VU 混合冷缓存瞬时洪峰（90% 40 个冷热键 + 10% = 1,000 条唯一长尾）
+      runScaleTsunamiBurst(
+          "10000VU_MIXED_TSUNAMI",
+          snapshots,
+          barrier,
+          snapId,
+          hotTerms,
+          tailModifiers,
+          10_000,
+          0.10);
+      logProcessMemory("SCALE_AFTER_10000VU_TSUNAMI");
+    }
+  }
+
+  private static void runScaleRawBurst(
+      String label,
+      KuzuSnapshots snapshots,
+      Version version,
+      String snapId,
+      String[] hotTerms,
+      String[] tailModifiers,
+      List<String> sampleWorks,
+      int vus,
+      int requestsPerVu,
+      double detailRatio)
+      throws IOException {
+    List<Double> searchE2e = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Double> searchSvc = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Double> detailE2e = java.util.Collections.synchronizedList(new ArrayList<>());
+    List<Double> detailSvc = java.util.Collections.synchronizedList(new ArrayList<>());
+    AtomicInteger searchErrors = new AtomicInteger();
+    AtomicInteger detailErrors = new AtomicInteger();
+    CountDownLatch startGate = new CountDownLatch(1);
+    CountDownLatch ready = new CountDownLatch(vus);
+    long[] burstStartHolder = new long[1];
+    int totalRequests = vus * requestsPerVu;
+
+    try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      List<Future<?>> futures = new ArrayList<>(vus);
+      for (int v = 0; v < vus; v++) {
+        final int vuId = v;
+        futures.add(
+            pool.submit(
+                () -> {
+                  ready.countDown();
+                  try {
+                    startGate.await();
+                  } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  long arrivalNanos = burstStartHolder[0];
+                  for (int r = 0; r < requestsPerVu; r++) {
+                    int seq = vuId * requestsPerVu + r;
+                    boolean doDetail =
+                        detailRatio > 0.0 && ((seq % 100) < (int) Math.round(detailRatio * 100));
+                    long tSvc = System.nanoTime();
+                    if (doDetail) {
+                      String wid = sampleWorks.get(seq % sampleWorks.size());
+                      try {
+                        snapshots.readFastSession(
+                            version.generation(),
+                            version.revision(),
+                            snapId,
+                            session ->
+                                KuzuWorkLookup.find(
+                                    session.connection(),
+                                    wid,
+                                    "REAL",
+                                    version.revision(),
+                                    session.capabilities()));
+                        long done = System.nanoTime();
+                        detailE2e.add((done - arrivalNanos) / 1_000_000.0);
+                        detailSvc.add((done - tSvc) / 1_000_000.0);
+                        arrivalNanos = done;
+                      } catch (RuntimeException ex) {
+                        detailErrors.incrementAndGet();
+                        arrivalNanos = System.nanoTime();
+                      }
+                    } else {
+                      String kw = hotTerms[seq % 25];
+                      boolean withYear = (seq % 3 == 0);
+                      int yearFrom = 2015 + (seq % 6);
+                      var q =
+                          withYear
+                              ? new KuzuSearchQuery(
+                                  kw, "REAL", null, null, null, yearFrom, 2025, 20)
+                              : new KuzuSearchQuery(kw, "REAL", null, null, null, 20);
+                      try {
+                        snapshots.searchWithMode(
+                            version.generation(), version.revision(), snapId, q, null, 21);
+                        long done = System.nanoTime();
+                        searchE2e.add((done - arrivalNanos) / 1_000_000.0);
+                        searchSvc.add((done - tSvc) / 1_000_000.0);
+                        arrivalNanos = done;
+                      } catch (RuntimeException ex) {
+                        searchErrors.incrementAndGet();
+                        arrivalNanos = System.nanoTime();
+                      }
+                    }
+                  }
+                }));
+      }
+      ready.await();
+      long tb = System.nanoTime();
+      burstStartHolder[0] = tb;
+      startGate.countDown();
+      for (Future<?> f : futures) {
+        f.get();
+      }
+      double wallSec = (System.nanoTime() - tb) / 1_000_000_000.0;
+      int totalErrors = searchErrors.get() + detailErrors.get();
+      printPercentiles("BENCH_" + label + "_SEARCH_E2E", searchE2e);
+      printPercentiles("BENCH_" + label + "_SEARCH_SVC", searchSvc);
+      if (detailRatio > 0.0) {
+        printPercentiles("BENCH_" + label + "_DETAIL_E2E", detailE2e);
+        printPercentiles("BENCH_" + label + "_DETAIL_SVC", detailSvc);
+      }
+      System.out.printf(
+          "BENCH_%s_SUMMARY vus=%d requests=%d ok=%d searchErr=%d detailErr=%d errorRate=%.4f%% wallSec=%.2f rps=%.1f cache=OFF%n",
+          label,
+          vus,
+          totalRequests,
+          totalRequests - totalErrors,
+          searchErrors.get(),
+          detailErrors.get(),
+          100.0 * totalErrors / Math.max(1, totalRequests),
+          wallSec,
+          (totalRequests - totalErrors) / Math.max(wallSec, 0.001));
+    } catch (Exception ex) {
+      throw new IOException(label + " raw scale benchmark failed", ex);
+    }
+  }
+
+  private static void runScaleRealisticSustained(
+      String label,
+      KuzuSnapshots snapshots,
+      BarrierSnapshot barrier,
+      Version version,
+      String snapId,
+      String[] hotTerms,
+      String[] tailModifiers,
+      List<String> sampleWorks,
+      int vus,
+      int durationSeconds,
+      int minThinkMs,
+      int maxThinkMs,
+      double detailRatio,
+      double hotSearchRatio,
+      int cacheEntries)
+      throws IOException {
+    KuzuSearchCache cache =
+        new KuzuSearchCache(
+            snapshots, new ObjectMapper(), null, cacheEntries, Duration.ofSeconds(60));
+    double[] zipfCdf = buildZipfCdf(hotTerms.length, 0.9);
+    List<Double> searchE2e = java.util.Collections.synchronizedList(new ArrayList<>(16_384));
+    List<Double> searchSvc = java.util.Collections.synchronizedList(new ArrayList<>(16_384));
+    List<Double> detailE2e = java.util.Collections.synchronizedList(new ArrayList<>(4_096));
+    List<Double> detailSvc = java.util.Collections.synchronizedList(new ArrayList<>(4_096));
+    AtomicInteger searchErrors = new AtomicInteger();
+    AtomicInteger detailErrors = new AtomicInteger();
+    AtomicLong uniqueTailSeq = new AtomicLong();
+    LongAdder totalIssued = new LongAdder();
+    CountDownLatch startGate = new CountDownLatch(1);
+    CountDownLatch ready = new CountDownLatch(vus);
+
+    long durationNanos = Duration.ofSeconds(durationSeconds).toNanos();
+    try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      List<Future<?>> futures = new ArrayList<>(vus);
+      long[] startAndDeadline = new long[2];
+      for (int v = 0; v < vus; v++) {
+        futures.add(
+            pool.submit(
+                () -> {
+                  ready.countDown();
+                  try {
+                    startGate.await();
+                  } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  ThreadLocalRandom rng = ThreadLocalRandom.current();
+                  long testStart = startAndDeadline[0];
+                  long deadline = startAndDeadline[1];
+                  // 错峰启动并统一从 scheduledStart 计时以如实计入排队等待
+                  int initialStagger = rng.nextInt(Math.max(1, maxThinkMs));
+                  long scheduledStart = testStart + initialStagger * 1_000_000L;
+                  if (scheduledStart >= deadline || !sleepUntil(scheduledStart)) {
+                    return;
+                  }
+                  while (scheduledStart < deadline && System.nanoTime() < deadline) {
+                    totalIssued.increment();
+                    long tSvc = System.nanoTime();
+                    if (rng.nextDouble() < detailRatio) {
+                      String wid = sampleWorks.get(rng.nextInt(sampleWorks.size()));
+                      try {
+                        snapshots.readFastSession(
+                            version.generation(),
+                            version.revision(),
+                            snapId,
+                            session ->
+                                KuzuWorkLookup.find(
+                                    session.connection(),
+                                    wid,
+                                    "REAL",
+                                    version.revision(),
+                                    session.capabilities()));
+                        long done = System.nanoTime();
+                        detailE2e.add((done - scheduledStart) / 1_000_000.0);
+                        detailSvc.add((done - tSvc) / 1_000_000.0);
+                      } catch (RuntimeException ex) {
+                        detailErrors.incrementAndGet();
+                      }
+                    } else {
+                      KuzuSearchQuery q;
+                      if (rng.nextDouble() < hotSearchRatio) {
+                        int hotIdx = sampleZipf(zipfCdf, rng.nextDouble());
+                        boolean withYear = (hotIdx % 4 == 0);
+                        q =
+                            withYear
+                                ? new KuzuSearchQuery(
+                                    hotTerms[hotIdx], "REAL", null, null, null, 2020, 2025, 20)
+                                : new KuzuSearchQuery(
+                                    hotTerms[hotIdx], "REAL", null, null, null, 20);
+                      } else {
+                        q =
+                            buildUniqueTailQuery(
+                                uniqueTailSeq.getAndIncrement(), hotTerms, tailModifiers);
+                      }
+                      try {
+                        cache.searchWithMode(barrier, snapId, q, null);
+                        long done = System.nanoTime();
+                        searchE2e.add((done - scheduledStart) / 1_000_000.0);
+                        searchSvc.add((done - tSvc) / 1_000_000.0);
+                      } catch (RuntimeException ex) {
+                        searchErrors.incrementAndGet();
+                      }
+                    }
+                    int think =
+                        minThinkMs >= maxThinkMs
+                            ? minThinkMs
+                            : rng.nextInt(minThinkMs, maxThinkMs + 1);
+                    scheduledStart = System.nanoTime() + think * 1_000_000L;
+                    if (scheduledStart >= deadline || !sleepUntil(scheduledStart)) {
+                      return;
+                    }
+                  }
+                }));
+      }
+      ready.await();
+      long tb = System.nanoTime();
+      startAndDeadline[0] = tb;
+      startAndDeadline[1] = tb + durationNanos;
+      startGate.countDown();
+      for (Future<?> f : futures) {
+        f.get();
+      }
+      double wallSec = (System.nanoTime() - tb) / 1_000_000_000.0;
+      long total = totalIssued.sum();
+      int totalErrors = searchErrors.get() + detailErrors.get();
+      KuzuSearchCache.CacheStats stats = cache.stats();
+      long searchTotal = stats.localHits() + stats.singleflightCoalesced() + stats.backendLoads();
+      double cacheHitPct = searchTotal > 0 ? 100.0 * stats.localHits() / searchTotal : 0.0;
+      double coalescePct =
+          searchTotal > 0 ? 100.0 * stats.singleflightCoalesced() / searchTotal : 0.0;
+      printPercentiles("BENCH_" + label + "_SEARCH_E2E", searchE2e);
+      printPercentiles("BENCH_" + label + "_SEARCH_SVC", searchSvc);
+      printPercentiles("BENCH_" + label + "_DETAIL_E2E", detailE2e);
+      printPercentiles("BENCH_" + label + "_DETAIL_SVC", detailSvc);
+      System.out.printf(
+          "BENCH_%s_SUMMARY vus=%d requests=%d ok=%d searchErr=%d detailErr=%d errorRate=%.4f%% wallSec=%.2f rps=%.1f localHits=%d singleflight=%d backendLoads=%d l1HitPct=%.2f%% coalescePct=%.2f%%%n",
+          label,
+          vus,
+          total,
+          total - totalErrors,
+          searchErrors.get(),
+          detailErrors.get(),
+          100.0 * totalErrors / Math.max(1L, total),
+          wallSec,
+          (total - totalErrors) / Math.max(wallSec, 0.001),
+          stats.localHits(),
+          stats.singleflightCoalesced(),
+          stats.backendLoads(),
+          cacheHitPct,
+          coalescePct);
+    } catch (Exception ex) {
+      throw new IOException(label + " realistic scale benchmark failed", ex);
+    }
+  }
+
+  private static void runScaleTsunamiBurst(
+      String label,
+      KuzuSnapshots snapshots,
+      BarrierSnapshot barrier,
+      String snapId,
+      String[] hotTerms,
+      String[] tailModifiers,
+      int vus,
+      double tailRatio)
+      throws IOException {
+    // 使用全新空缓存并从 burstStart 统一计入排队与执行耗时，消除 Coordinated Omission
+    KuzuSearchCache coldCache =
+        new KuzuSearchCache(snapshots, new ObjectMapper(), null, 2048, Duration.ofSeconds(60));
+    List<Double> e2eLatencies = java.util.Collections.synchronizedList(new ArrayList<>(vus));
+    List<Double> svcLatencies = java.util.Collections.synchronizedList(new ArrayList<>(vus));
+    AtomicInteger errors = new AtomicInteger();
+    AtomicLong uniqueTailSeq = new AtomicLong();
+    CountDownLatch startGate = new CountDownLatch(1);
+    CountDownLatch ready = new CountDownLatch(vus);
+    long[] burstStartHolder = new long[1];
+    int tailThreshold = (int) Math.round(tailRatio * 100.0);
+
+    try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      List<Future<?>> futures = new ArrayList<>(vus);
+      for (int v = 0; v < vus; v++) {
+        final int idx = v;
+        final KuzuSearchQuery q =
+            (tailThreshold > 0 && (idx % 100) < tailThreshold)
+                ? buildUniqueTailQuery(uniqueTailSeq.getAndIncrement(), hotTerms, tailModifiers)
+                : new KuzuSearchQuery(
+                    hotTerms[idx % (tailThreshold > 0 ? 40 : hotTerms.length)],
+                    "REAL",
+                    null,
+                    null,
+                    null,
+                    20);
+        futures.add(
+            pool.submit(
+                () -> {
+                  ready.countDown();
+                  try {
+                    startGate.await();
+                  } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  long burstStart = burstStartHolder[0];
+                  long tSvc = System.nanoTime();
+                  try {
+                    coldCache.searchWithMode(barrier, snapId, q, null);
+                    long done = System.nanoTime();
+                    e2eLatencies.add((done - burstStart) / 1_000_000.0);
+                    svcLatencies.add((done - tSvc) / 1_000_000.0);
+                  } catch (RuntimeException ex) {
+                    errors.incrementAndGet();
+                  }
+                }));
+      }
+      ready.await();
+      long tb = System.nanoTime();
+      burstStartHolder[0] = tb;
+      startGate.countDown();
+      for (Future<?> f : futures) {
+        f.get();
+      }
+      double wallSec = (System.nanoTime() - tb) / 1_000_000_000.0;
+      KuzuSearchCache.CacheStats stats = coldCache.stats();
+      printPercentiles("BENCH_" + label + "_E2E", e2eLatencies);
+      printPercentiles("BENCH_" + label + "_SVC", svcLatencies);
+      System.out.printf(
+          "BENCH_%s_SUMMARY vus=%d requests=%d ok=%d errors=%d errorRate=%.4f%% wallSec=%.2f rps=%.1f localHits=%d singleflight=%d backendLoads=%d%n",
+          label,
+          vus,
+          vus,
+          vus - errors.get(),
+          errors.get(),
+          100.0 * errors.get() / Math.max(1, vus),
+          wallSec,
+          (vus - errors.get()) / Math.max(wallSec, 0.001),
+          stats.localHits(),
+          stats.singleflightCoalesced(),
+          stats.backendLoads());
+    } catch (Exception ex) {
+      throw new IOException(label + " tsunami burst benchmark failed", ex);
+    }
+  }
+
+  private static KuzuSearchQuery buildUniqueTailQuery(
+      long seq, String[] hotTerms, String[] tailModifiers) {
+    int termIdx = (int) (seq % hotTerms.length);
+    long q1 = seq / hotTerms.length;
+    int modIdx = (int) (q1 % tailModifiers.length);
+    long q2 = q1 / tailModifiers.length;
+    int yearFrom = 1995 + (int) (q2 % 25);
+    long q3 = q2 / 25;
+    int span = 1 + (int) (q3 % 6);
+    int yearTo = Math.min(2025, yearFrom + span);
+    return new KuzuSearchQuery(
+        hotTerms[termIdx] + " " + tailModifiers[modIdx],
+        "REAL",
+        null,
+        null,
+        null,
+        yearFrom,
+        yearTo,
+        20);
+  }
+
+  private static double[] buildZipfCdf(int n, double exponent) {
+    double[] cdf = new double[n];
+    double sum = 0.0;
+    for (int i = 0; i < n; i++) {
+      sum += 1.0 / Math.pow(i + 1.0, exponent);
+      cdf[i] = sum;
+    }
+    for (int i = 0; i < n; i++) {
+      cdf[i] /= sum;
+    }
+    cdf[n - 1] = 1.0;
+    return cdf;
+  }
+
+  private static int sampleZipf(double[] cdf, double u) {
+    int lo = 0;
+    int hi = cdf.length - 1;
+    while (lo < hi) {
+      int mid = (lo + hi) >>> 1;
+      if (cdf[mid] < u) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private static boolean sleepUntil(long targetNanos) {
+    long remainingMs = (targetNanos - System.nanoTime()) / 1_000_000L;
+    if (remainingMs <= 0L) {
+      return System.nanoTime() < targetNanos;
+    }
+    try {
+      Thread.sleep(remainingMs);
+      return true;
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 

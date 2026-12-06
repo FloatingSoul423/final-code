@@ -442,7 +442,7 @@ final class LuceneWorkIndex implements AutoCloseable {
     }
     List<String> terms;
     try {
-      terms = tokenize(analyzer, query.keyword());
+      terms = tokenize(query.keyword());
     } catch (IOException ex) {
       throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Lucene 分词失败");
     }
@@ -652,9 +652,11 @@ final class LuceneWorkIndex implements AutoCloseable {
     return doc;
   }
 
-  private static List<String> tokenize(Analyzer analyzer, String text) throws IOException {
+  private static List<String> tokenize(String text) throws IOException {
     Set<String> unique = new LinkedHashSet<>();
-    try (TokenStream ts = analyzer.tokenStream(FIELD_TITLE, new StringReader(text))) {
+    StandardTokenizer tokenizer = new StandardTokenizer();
+    tokenizer.setReader(new StringReader(text));
+    try (TokenStream ts = new PorterStemFilter(new LowerCaseFilter(tokenizer))) {
       CharTermAttribute attr = ts.addAttribute(CharTermAttribute.class);
       ts.reset();
       while (ts.incrementToken()) {
