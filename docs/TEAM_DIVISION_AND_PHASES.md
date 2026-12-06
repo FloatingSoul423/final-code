@@ -1,157 +1,84 @@
-# CognitaNexus 5 人精细化分工（WBS 任务单）与四阶段验收手册
+# CognitaNexus 5 人均衡分工与分阶段验收手册（视觉重塑 + 性能与验收闭环版）
 
-> 适用仓库：`https://github.com/FloatingSoul423/final-code.git`（`main` 分支）｜更新日期：2026-12-04  
-> 配套规范：[DESIGN.md](../DESIGN.md) ｜ [PARALLEL_COLLABORATION_SPEC.md](PARALLEL_COLLABORATION_SPEC.md) ｜ [TECH_PLAN_AND_TODO.md](TECH_PLAN_AND_TODO.md)
-
----
-
-## 0. 代码库当前真实基线（开工前必读，防撞号、防重复造轮子）
-
-| 维度 | 当前 `main` 真实状态 | 并行开发硬性约束 |
-| --- | --- | --- |
-| **后端单测与门禁** | 共 **927** 个单测（`shared-kernel` 14 / `core` 586 / `ingestion` 167 / `query` 160），JaCoCo 行覆盖率门禁 $\ge 80\%$，Spotless 格式检查开启 | 任何 PR 必须本地先过 `./mvnw -B verify`，禁止 `@Disabled` 或调低覆盖率 |
-| **Flyway 最新版本** | `core-service`：**`V23`**（`V23__paper_abstract_hydration.sql`）<br>`ingestion-service`：**`V10`**（`V10__wikidata_patent_adapter_kind.sql`）<br>`query-service`：**`V7`**（`V7__graph_projection_checkpoint.sql`） | **严禁改旧 SQL**；新增迁移分别从 **`core V24`、`ingestion V11`、`query V8`** 起编，提 PR 前先 `rebase main` 核对序号 |
-| **数据库/跨服务 IT** | 共 **11** 个 `*IT.java`（`core` 6 个 + `query` 5 个，含 `Neo4jSchemaIT`、`GraphProjectionSyncIT`、`NetworkGraphQueryIT`），强校验测试库端口 `:55432/` | 跑 IT 统一用隔离测试库（`55432` / `16379` / `17687`），严禁连共享/生产库 |
-| **前端资产** | **27** 个 `views/*.vue` + **10** 个 `components/*.vue` + `styles.css`（1533 行）+ `tests/citationView.test.ts`（11 用例） | 成员 4 与成员 5 按下方**逐文件归属表**严格隔离，共用 `--cn-*` CSS 变量 |
-| **端到端验收脚本** | `tests/api/` 下 **31** 个 `smoke-*/verify-*` 脚本；`tests/ui/` 下 **9** 个 `.mjs` 巡检脚本；`tests/perf/` 下造数与 `load.mjs` | 改接口必跑对应 `smoke-*`；改页面 DOM 必同步更新 `tests/ui/*.mjs` |
-| **已记录待修痛点** | ① 持续写入期全量投影重建因 revision 变动直接放弃且无重试（见 `tests/api/ACCEPTANCE.md`）<br>② 治理改判（rebase）生成的承接候选沿用旧 `created_at`，沉在 2.9 万条队尾不可见 | 已分别拆入下方 **`T3-02`** 与 **`T2-02` + `T5-03`** 定向解决 |
+> 更新日期：2026-12-06｜基准版本：`main` @ `f504d44`  
+> 核心调整：鉴于 PR #1 已完成大部分新后端底座，而**前端全站视觉重塑（28 页 + 设计系统去土味）与自动化测试/高并发收口**成为当前最大工作量，按 **“3 人主攻前端/全栈界面 + 2 人主攻后端高并发/CI/规则测试/压测交付”** 重新均摊，确保 **每人精确承担 ~20% 工作量** 且互不踩文件冲突。
 
 ---
 
-## 一、 全局文件独占归属矩阵（0 重叠、0 遗漏）
+## 一、 5 人工作量均摊总览与文件独占边界（零冲突）
 
-### 1.1 后端 35 个 Controller 与运维目录归属
-
-| 负责人 | 独占模块 / 包路径 | 包含的具体 Controller（共 35 个） | Flyway 号段 |
+| 成员 | 角色定位 | 独占代码与文档边界 | 工作量占比与平衡依据 |
 | --- | --- | --- | --- |
-| **成员 1** | `core-service`：`identity`、`portal`、`notification` | `AuthController`、`AccountClosureController`、`AdminAccountController`、`AdminClosureController`、`InternalMaintenanceController`、`AccountController`、`AccountDataController`、`AdminPortalController`、`ScholarProfileController`、`SubmissionController`、`NotificationController`、`AdminAnnouncementController`（12 个） | `core` `V24`（若与成员 2 并发，双数归成员 1 或按 rebase 先后递增） |
-| **成员 2** | `core-service`：`catalog`、`governance`、`integrity`、`taxonomy`<br>+ `ingestion-service` 全模块 | `AdminCatalogController`、`AdminCitationController`、`InternalController`、`PublicCatalogController`、`PublicCitationController`、`PublicCitationExportController`、`PublicCitationNetworkController`、`PublicRelatedController`、`ScholarFavoriteController`、`GovernanceController`、`PublicCorrectionController`、`AdminIntegrityController`、`AdminTaxonomyController` + `AdminIngestionController`（14 个 + 各服务 `PlatformErrorController` 保持不动） | `core` `V25+`<br>`ingestion` `V11+` |
-| **成员 3** | `query-service` 全模块<br>+ `ops/perf/`、`tests/perf/`、`ops/seed/` | `PublicSearchController`、`PublicAnalyticsController`、`PublicNetworkController`、`PublicConsistencyController`、`InboxController`、`MaintenanceController`（6 个业务 Controller + `graph` 包全部类） | `query` `V8+` |
-
-### 1.2 前端 27 个 View + 10 个 Component 逐文件归属
-
-| 负责人 | 全局与公共组件（10 个） | 页面视图 Views（27 个） | 测试与运维目录 |
-| --- | --- | --- | --- |
-| **成员 4**<br>（前端 A：骨架 + 公共端 + 个人中心） | `styles.css`、`App.vue`、`router/`<br>组件 10 个全责维护：`AsyncBlock.vue`、`BarList.vue`、`CitationNetworkPanel.vue`、`CitationTrend.vue`、`CoauthorGraph.vue`、`NatureBadge.vue`、`Pager.vue`、`ScholarProfileEditor.vue`、`SearchSuggest.vue`、`YearTrend.vue` | **公共检索与图谱 8 页**：`HomeView.vue`、`SearchView.vue`、`AchievementDetailView.vue`、`ScholarDetailView.vue`、`NetworkView.vue`、`HotspotView.vue`、`TopicInsightView.vue`、`OrganizationView.vue`<br>**登录与个人门户 5 页**：`LoginView.vue`、`RegisterView.vue`、`PortalView.vue`、`FavoritesView.vue`、`NotificationsView.vue`（合计 **13 页**） | `frontend/tests/`（前端单测） |
-| **成员 5**<br>（前端 B：投稿设置 + 管理后台 + QA/DevOps） | 仅按 Props 调用组件；若需改组件 Props 提最小 PR 由成员 4 秒审 | **设置与投稿 4 页**：`AccountSettingsView.vue`、`PortalSubmissionsView.vue`、`PortalContributionsView.vue`、`NotFoundView.vue`<br>**治理与运维后台 10 页**：`GovernanceView.vue`、`ReviewView.vue`、`RelationReviewView.vue`、`SubmissionQueueView.vue`、`IngestionView.vue`、`CitationOpsView.vue`、`AuditView.vue`、`OpsView.vue`、`AnnouncementView.vue`、`TodosView.vue`（合计 **14 页**） | `tests/ui/`、`docs/course/`、`.github/workflows/`、`ops/deploy/`、`ops/compose/` |
+| **成员 1** | **前端主程 A：设计系统底座 + 公共发现与检索门面（8 页）** | `styles.css`、`App.vue`、新增 `CnIcon.vue` & `SearchComposer.vue`<br>视图 8 个：`HomeView`、`SearchView`、`IndexedExploreView`、`AchievementDetailView`、`ScholarDetailView`、`NetworkView`、`HotspotView`、`TopicInsightView`、`OrganizationView`（其中 `Search` 与 `Indexed` 融合收口） | **~20%**：承担全站去土味底座与最高视觉要求的门面检索/图谱页 |
+| **成员 2** | **前端主程 B：认证与学者工作台（9 页）+ 浏览器 UI 巡检脚本（9 个）** | 视图 9 个：`LoginView`、`RegisterView`、`PortalView`、`PortalContributionsView`、`PortalSubmissionsView`、`FavoritesView`、`NotificationsView`、`AccountSettingsView`、`NotFoundView`<br>组件精修：`ScholarProfileEditor`、`AsyncBlock`、`Pager`<br>测试：`tests/ui/*.mjs`（全部 9 个脚本） | **~20%**：9 个用户交互表单页 + 9 个自动化 UI 巡检脚本适配 |
+| **成员 3** | **全栈开发 C：治理与运维后台（10 页）+ 治理排序后端小接口** | 视图 10 个：`OpsView`、`IngestionView`、`GovernanceView`、`ReviewView`、`RelationReviewView`、`SubmissionQueueView`、`CitationOpsView`、`AuditView`、`AnnouncementView`、`TodosView`<br>后端单点：`GovernanceController` / `GovernanceMapper`（`updatedAt`/`rebasedOnly`） | **~20%**：统一 `.cn-data-table` 改造 10 个后台台账页（含 Kùzu 运维面板）+ 自闭环修掉治理沉底痛点 |
+| **成员 4** | **后端与性能主程：修绿 CI + 500 并发屏障优化 + 检索契约收口与压测** | `.github/workflows/ci.yml`（`kuzu-and-ops-smoke`）<br>`services/query-service/`（`PublicBarrierGuard`、`MaintenanceController`、`kuzu/`）<br>`core` `/internal/v1/public-barrier`<br>`tests/perf/`、`tests/api/smoke-kuzu-search.py` | **~20%**：攻克 CI 红灯、500 并发 Singleflight 屏障与连接池、PG/Kùzu 对账及最后两周 500 万压测 |
+| **成员 5** | **后端 QA 与交付主程：SPEC `T01–T36` 自动化 + `FR16`/UML 核验 + 上云与 69 AC 终验** | `services/core-service/` & `ingestion-service/` 新增规则测试类<br>`tests/api/smoke-email-smtp.py` & `smoke-ai-assist.py`<br>`docs/course/`（69 AC 追踪表、3 张 UML 图源、合规检查）<br>`ops/deploy/`、`ops/backup/`、`ops/observability/` | **~20%**：36 个固定样例自动化 + 四类成果核验 + 新增 API 烟测 + 上云发布/异地恢复与 69 AC 闭环 |
 
 ---
 
-## 二、 5 人精细化 WBS 任务单（共 30 张，每人固定 6 张）
+## 二、 25 张精细化任务单（每人固定 5 张，`M1` ～ `M5`）
 
-> 阶段代号：**S1** = 阶段 1（基线与骨架）｜**S2** = 阶段 2（功能与视觉并行开发）｜**S3** = 阶段 3（高配机上云与百万级压测）｜**S4** = 阶段 4（回归、容灾演练与终验交付）
-
----
-
-### 成员 1：后端 A（身份认证、学者门户、异步邮件通知、OCR 辅助）— 负责人：`待填`
-
-| 任务单 | 阶段 | 分支名建议 | 精确改动路径与实施细则 | 完成判据（可执行验收） |
+### 成员 1：前端主程 A（去土味底座 + 公共发现与检索门面）— 负责人：`待填`
+| 单号 | 阶段 | 分支建议 | 具体改造内容与文件 | 完成验收标准（DoD） |
 | --- | --- | --- | --- | --- |
-| **T1-01** | S1 | `docs/core-portal-audit` | 配置本机 JDK 21 + Docker 测试库；逐一核对 `identity`、`portal`、`notification` 下 12 个 Controller 与 69 AC（注册/登录节流、CSRF、认领并发、投稿发布确认、公告归档）的现有覆盖情况，输出缺口小表给成员 5 汇总。 | `./mvnw -B -pl services/core-service test` 全绿；提交核对清单。 |
-| **T1-02** | S2 | `feat/core-smtp-notify` | **异步认领/投稿审核邮件回执闭环**：<br>1. 在 `core-service` 引入 `spring-boot-starter-mail`，新增配置项 `cn.mail.enabled`（映射环境变量 `SMTP_ENABLED`，默认 `false` 防压测频控）与 QQ/通用 SMTP SSL (`465`) 参数；<br>2. 新增 `V24__notification_email_delivery.sql` 记录邮件投递状态（`PENDING/SENT/FAILED/MOCKED`、重试次数、最后错误）；<br>3. 在 `AdminPortalController` 认领裁决与投稿审核事务提交后异步投递回执邮件（`SMTP_ENABLED=false` 时落盘 `MOCKED` 状态便于测试断言），不阻塞核心写事务。 | 新增单测覆盖成功/超时重试/`MOCKED` 三种路径；`ClaimConcurrencyIT` 与新增邮件投递 IT 通过。 |
-| **T1-03** | S2 | `feat/core-auth-closure-guard` | **账号生命周期与对象级权限加固**：<br>核对 `AuthController`（登录失败限流 `V4`）、`AccountController`（改密 `V18`）、`AccountClosureController` / `AdminClosureController`（注销申请与清理 `V21`）及 `PortalEvidenceAccessTest`，补齐越权读取他人认领证明附件时统一返回 `403/404`（不泄露对象存在性）的边界用例。 | `PortalEvidenceAccessTest`、`CapabilitiesTest`、`smoke-account-password.py`、`verify-closure-sweep.py` 全通过。 |
-| **T1-04** | S2 | `feat/core-s3-proofs-ocr` | **受控证明 S3 私有桶代理 + RapidOCR（工作证/基金批文）离线预提取**：<br>1. 将 `core` 认领证明存储抽象为“本地磁盘 / S3 兼容私有桶（甲骨文 S3 / 华为云 OBS / MinIO）”双实现，隔离 `/proofs/` 前缀并强制经 `core` 鉴权流式代理下载，严禁暴露对象存储直链；<br>2. 增加可开关的 `RapidOCR`（`PP-OCRv4` ONNX 纯 CPU 离线）预提取适配器，自动识别**工作证与基金批文**关键字段供 `ReviewView` 辅助核验，绝不自动确权。 | 单测覆盖 S3/本地切换、越权 403、OCR 开启/关闭/超时降级；与成员 5 对齐 `ReviewView` 字段。 |
-| **T1-05** | S2 | `feat/core-500vu-barrier` | **500 并发 `core` 支撑与门户全链路回归**：<br>1. 将 `core` 侧公开水位屏障接口改读进程内原子水位快照（仅在写事务推进 `requiredPublicRevision`/撤权提交时刷新），实现 0 SQL 响应 `query` 水位核验；<br>2. 将 `core-service/application.yml` 的 Hikari（当前仅 `12`）、Tomcat 线程与 Lettuce 池参数环境变量化；<br>3. 跑通 `ClaimConcurrencyIT`、`smoke-portal*`、`smoke-claim-evidence.py`、`smoke-notifications.py`。 | `./mvnw -B -pl services/core-service -Pci -Dcn.it.skip=false verify` 0 失败；水位接口压测 P99 $<5\text{ms}$。 |
-| **T1-06** | S3–S4 | `chore/prod-smtp-verify` | **上云联调**：在高配机配置真实 QQ 邮箱授权码（`smtp.qq.com:465` SSL）验证真实审核邮件收发；500 并发压测前确认切换 `SMTP_ENABLED=false`；配合终验演示“学者注册→提交认领证明→管理员审核→站内信+邮件双回执”完整闭环。 | 留存真实邮件回执脱敏截图与线上冒烟通过日志。 |
+| **M1-01** | S1 | `feat/ui-design-foundation` | **根治“丑”的全局底座（第 1 优先级合入）**：<br>1. 清理 `styles.css`：删掉 `SimSun` 兜底，清理旧 `.panel-head` 灰条与 `.metric` 粗顶线，建立纯白细边微阴影卡片与 `.cn-data-table` 现代无竖线表格样式；<br>2. 新增 `components/CnIcon.vue`（统一 `1.5px` 线性 SVG 图标库）与 `components/SearchComposer.vue`（Perplexity 双层大检索框：上层输入 + 下层模式/年份胶囊 + 圆形箭头按钮）；<br>3. 净化 `App.vue`：替换全部 `◎❖⌕` 杂符为 `<CnIcon>`；在首页自动隐藏顶栏搜索框；把全宽警告条收纳为顶栏右侧轻量口径/水位状态胶囊；折叠后台运维分组。 | `npm run typecheck && npm run build` 全绿；桌面端与窄屏无破版，成员 2、3 可直接复用 `<CnIcon>` 与 `.cn-data-table`。 |
+| **M1-02** | S2 | `feat/ui-home-and-search` | **重做 `HomeView.vue` 并打通 `SearchView.vue` / `IndexedExploreView.vue`**：<br>1. `HomeView`：大留白首屏 + 居中双层 `SearchComposer` + 热门学科探索胶囊 + 清爽无顶线四维规模卡与分布图（删掉生硬免责声明长段）；<br>2. 统一检索体验：将左侧重复的「500万索引库」并入 `SearchView` 顶部的「标准筛选检索 / 极速全文与语义探索（Kùzu）」顺滑切换（保留 `/indexed` 路由兼容跳转），保留防抖、`AbortController` 与 `CitationCopyModal` 批量引文导出。 | 首页首屏干净高级、无双搜索框；检索切换、分面、游标/页码分页与引文单测 `citationView.test.ts` 全绿。 |
+| **M1-03** | S2 | `feat/ui-detail-and-scholar` | **精修 `AchievementDetailView.vue` 与重做 `ScholarDetailView.vue`**：<br>优化文献详情页衬线大标题、元数据呼吸间距、撤稿/更正柔和提示卡、302 原文按钮与相似论文推荐区；重做学者档案页头部名片、机构历史、高被引代表作与认领引导按钮。 | 50+ 作者折叠（`AuthorList`）、超长标题、无 DOI/无摘要空态排版优雅。 |
+| **M1-04** | S2 | `feat/ui-network-and-insights` | **重做 `NetworkView.vue`、`HotspotView.vue`、`TopicInsightView.vue`、`OrganizationView.vue`**：<br>将合作网络图谱放入干净的浅白圆角画布（清晰区分 `FR12` 四类共同成果合作网与 `IN01` 共同论文最短路径逐跳证据链）；统一热点、领域洞察（含 AI 趋势总结卡片样式）与机构排行页的图表色板与 `tabular-nums` 对齐。 | 图谱交互流畅，逐跳证据可点击跳转论文详情，无内联杂乱 `style`。 |
+| **M1-05** | S3–S4 | `fix/ui-showcase-polish` | **线上大数据量视觉走查与答辩级截图定稿**：配合 500 万库微调首屏加载骨架屏/过渡态，输出全套高颜值答辩展示截图。 | 零控制台报错，`npm run build` 零警告。 |
 
 ---
 
-### 成员 2：后端 B（成果目录、引文、纠错治理、诚信审计 + `ingestion` 采集）— 负责人：`待填`
-
-| 任务单 | 阶段 | 分支名建议 | 精确改动路径与实施细则 | 完成判据（可执行验收） |
+### 成员 2：前端主程 B（认证与学者门户 9 页 + 浏览器 UI 巡检脚本）— 负责人：`待填`
+| 单号 | 阶段 | 分支建议 | 具体改造内容与文件 | 完成验收标准（DoD） |
 | --- | --- | --- | --- | --- |
-| **T2-01** | S1 | `docs/core-catalog-ingest-audit` | 配置本机 JDK 21 + 测试库；核对 `catalog`、`governance`、`integrity`、`taxonomy`（14 个 Controller）及 `ingestion-service`（`AdminIngestionController`、适配器 `V6`–`V10`）与 69 AC 的对应情况，反馈缺口给成员 5。 | `./mvnw -B -pl services/core-service,services/ingestion-service test` 全绿。 |
-| **T2-02** | S2 | `fix/governance-rebased-filter` | **解决治理工作台改判（rebase）承接候选沉底痛点**：<br>1. 在 `GovernanceController` 候选列表接口新增排序参数 `sort=createdAt|updatedAt` 与布尔筛选 `rebasedOnly=true|false`（保持 `created_at` 原始发现时间不被篡改）；<br>2. 在 `GovernanceMapper` 补齐对应 SQL 与索引（必要时新增 `core` 迁移 `V25__candidate_updated_sort_idx.sql`），与成员 5 的 `GovernanceView.vue` 对齐查询参数。 | 新增 `GovernanceControllerTest` 用例；`smoke-merge-preview.sh`、`smoke-merge-aftermath.py`、`smoke-merge-visibility.py` 全绿。 |
-| **T2-03** | S2 | `feat/catalog-bloom-citation-topk` | **Redis 布隆防穿透、多跳引用 Top-K 截断、外链前缀压缩与 302 下载**：<br>1. 在 Redis `6380` 接入论文 ID 布隆过滤器 / 版本化负缓存（防无效 ID 404 穿透）；<br>2. 在 `PublicCitationNetworkController` 多跳引用展开中按**被引用度做每跳 Top-K 截断**，防止高被引超级节点爆炸；核查外链公共前缀剥离/规范化与 `302` 零带宽重定向白名单；<br>3. 加固 BibTeX/GB7714/RIS 服务端导出与撤稿/更正告警。 | `PublicCitation*Test`、`IntegrityNoticeSchemaIT`、`SourceFieldWhitelistIT`、`smoke-citations.py`、`smoke-citation-network.py` 全通过。 |
-| **T2-04** | S2 | `feat/ingestion-5m-parquet-copy` | **增量采集稳健性与 Zstd Parquet 10 分片即传即删高速导入**：<br>1. 核查 Crossref / OpenAlex / Wikidata 适配器（`V5`–`V10`）的 `429 Retry-After` 退避与熔断重试；<br>2. 编写标准化 **Zstd 压缩 Parquet 拆分为 10 分片、逐批流式导入即删临时分片**（控制临时磁盘峰值 $<10\text{GB}$）的高速灌库工具，支撑跨架构（ARM64→x86_64）与 **500 万规模**快速落库。 | `./mvnw -B -pl services/ingestion-service verify` 全绿；`smoke-ingestion.sh` 通过；单测覆盖分片断点与 `429` 退避。 |
-| **T2-05** | S2 | `feat/governance-llm-disambig` | **多源消歧回归 + Ollama (`Qwen2.5-7B`) 同名学者智能消歧辅助**：<br>1. 跑通 `CoreSchemaInvariantsIT`、`SourceEvidenceConflictIT`、`SourceIntakeDisambiguationIT` 及 `smoke-corrections.py`、`smoke-redlines.py`；<br>2. 增加可开关的 `Ollama / OpenAI 兼容 API` 同名学者消歧建议客户端（部署于外部/甲骨文节点或低峰离线运行，不占主压测机内存，仅生成合并候选建议与理由，不直接自动确权）。 | 3 个 IT 与 3 个 smoke 0 失败；LLM 关闭或超时时消歧主流程 100% 正常可用。 |
-| **T2-06** | S3–S4 | `chore/prod-ingest-reconcile` | **上云真实采集与六项口径对账**：在高配机运行真实公开源小批量增量采集与交接，导出并核对 `AGENTS.md §3.1` 要求的 6 个数字（原始抓取数、暂存数、入库/拒绝数、去重成果实体数、公开有效数、读投影可检索数），严格区分 `REAL` 与 500 万压测 `SIMULATED`。 | 输出真实采集与口径对账记录至 `reports/`。 |
+| **M2-01** | S1 | `feat/ui-auth-cards` | **重做 `LoginView.vue`、`RegisterView.vue`、`NotFoundView.vue`**：<br>采用居中留白极简认证卡片（`400px` 宽、细边框、清晰错误反馈、密码可见切换与回车提交）及优雅的 404 引导页。 | 登录、注册、必改初始口令跳转链路顺畅，窄屏居中自然。 |
+| **M2-02** | S2 | `feat/ui-scholar-portal-core` | **重做 `PortalView.vue`、`PortalContributionsView.vue`、`ScholarProfileEditor.vue`**：<br>将学者认领搜索、S3 证明材料上传（文件类型/大小校验与进度提示）、认领审核状态时间轴、本人成果确认/排除操作改造为清爽的分步工作台界面。 | 认领申请、证明上传、成果关系确认交互清晰，无拥挤表单。 |
+| **M2-03** | S2 | `feat/ui-submissions-account` | **重做 `PortalSubmissionsView.vue` 与精修 `AccountSettingsView.vue`**：<br>优化四类成果（论文/专利/项目/获奖）动态字段补录表单分组排版；完善账号设置页中的邮箱验证码绑定（对接异步 SMTP 回执前置条件）、改密与账号注销二次确认弹窗。 | 邮箱验证码绑定、改密、投稿草稿与提交流程完整可用。 |
+| **M2-04** | S2 | `feat/ui-favorites-notif-blocks` | **重做 `FavoritesView.vue`、`NotificationsView.vue` 及通用组件 `AsyncBlock.vue`、`Pager.vue`**：<br>统一收藏列表、站内通知（未读圆点、一键已读、归档切换）、全局异步加载骨架/空态/错误重试块（`<CnIcon>` 线性插图）与极简分页器。 | 全站空态、加载态、错误态视觉彻底告别简陋纯文字框。 |
+| **M2-05** | S2–S4 | `test/ui-playwright-sync` | **适配并跑绿 `tests/ui/*.mjs` 全部 9 个浏览器巡检脚本**：<br>对照新侧栏、新 `SearchComposer` 与改版页面更新 `audit-site.mjs`、`audit-controls.mjs`、`check-*.mjs`、`shoot-pages.mjs` 中的 DOM 选择器，确保本地整栈与上线后 UI 自动化回归 100% 通过。 | `audit-site.mjs`（0 死链/白屏）与 `audit-controls.mjs`（0 失效控件）全绿。 |
 
 ---
 
-### 成员 3：后端 C（`query` 500 万/500 并发性能优化、Neo4j 图投影、Prometheus 指标、P95 压测）— 负责人：`待填`
-
-| 任务单 | 阶段 | 分支名建议 | 精确改动路径与实施细则 | 完成判据（可执行验收） |
+### 成员 3：全栈开发 C（治理与运维后台 10 页 + 治理排序后端接口）— 负责人：`待填`
+| 单号 | 阶段 | 分支建议 | 具体改造内容与文件 | 完成验收标准（DoD） |
 | --- | --- | --- | --- | --- |
-| **T3-01** | S1 | `docs/query-graph-baseline` | 本机拉起隔离测试基础设施（`ops/verify/test-infra-smoke.sh up` 或 `test-db.sh`），完整跑通 `query-service` 全部 160+ 单测与 5 个 IT（`ProjectionRecoveryIT`、`SearchSnapshotIT`、`Neo4jSchemaIT`、`GraphProjectionSyncIT`、`NetworkGraphQueryIT`）。 | 5 个 IT 全部 0 失败、0 跳过；输出本机运行耗时基线。 |
-| **T3-02** | S2 | `fix/query-l1-cursor-barrier` | **500 万 + 500 并发读侧全套加速（Singleflight + L1/L2 缓存 + 版本化游标分页 + 蓝绿零停机重建）**：<br>1. `PublicBarrierGuard` 引入 **In-flight Singleflight 并发合并**；<br>2. 引入 **Caffeine 进程内 L1 缓存 + Redis `6380` 带水位版本前缀 L2 缓存** + 统计预聚合表（`query` `V8__analytics_summary_rollup.sql`）；<br>3. 检索列表在保留页码兼容的同时新增**版本化游标分页（Keyset Cursor Pagination）**，彻底消除深翻页 `OFFSET` 退化；<br>4. 完善后台新 `generation` 构建完原子切换的**蓝绿零停机投影重建**与并发跳变重试。 | 新增 Singleflight、游标分页与零中断切换单测；并发下 `smoke-projection-consistency.py` 通过；热查询 P95 $<30\text{ms}$。 |
-| **T3-03** | S2 | `feat/query-neo4j-hotspot-llm` | **Neo4j 5.26 500 万高速建图 + 领域热点 Ollama 时序总结（+ 可选 Kùzu 预研评估）**：<br>1. 完善 `GraphBackfillService` / `GraphProjectionReconciler` 运维接口，编写 **500 万成果 / 千万合作边** CSV 离线高速建图脚本（确认 `query` 对 `core_db` 零写权限单向流约束）；<br>2. 在 `AnalyticsService` 领域热点洞察增加可选的 `Ollama (Qwen2.5-7B)` 离线/缓存时序趋势总结摘要（开关关闭时优雅隐藏）；<br>3. *（选做 Spike）* 若团队决定评估 Kùzu，单独在实验分支对比 CSR/BM25，不影响主线交付。 | `NetworkGraphParityTest`、`NetworkQueryRouterTest`、`GraphProjectionSyncIT`、`NetworkGraphQueryIT` 全绿。 |
-| **T3-04** | S2 | `feat/observability-metrics` | **三服务 Prometheus 指标暴露（含越权拒绝计数）**：<br>接入 `micrometer-registry-prometheus`，暴露分位延迟（P50/P95/P99）、Hikari 等待数、Outbox/Inbox 水位滞后量、`GraphProjection` 滞后、**毒事件隔离计数**及 **`401/403` 越权拒绝计数器**（供 Alertmanager 触发突增告警）。 | 本地请求 `/actuator/prometheus` 可抓齐上述全部指标；与成员 5 Grafana/Alertmanager 对齐。 |
-| **T3-05** | S2 | `feat/perf-500vu-suite` | **500 万容量造数与 500 并发 P95 压测套件升级**：<br>1. 升级 `tests/perf/load.mjs`：显式配置 `undici.Agent`（`connections: 1024`、keep-alive，消除发压端自身连接排队假慢），支持 `--vus=500 --maxId=5000000` 及 P95/错误率自动门禁断言，并提供等价 `k6` 脚本供独立发压机运行；<br>2. 扩展 `seed-core.sql` / `seed-query.sql` 支持分片快速生成 500 万条不重复标题分布数据，本机先完成 **10 万～100 万级**预演。 | 本机预演下各场景成功率 $>99.9\%$，`explain.sql` 全部命中索引（无意外全表顺序扫描）。 |
-| **T3-06** | S3–S4 | `chore/perf-5m-500vu-benchmark` | **高配机 + 独立发压机：500 万规模 & 500 并发 & P95 终极压测**：<br>倒数第 2 周由独立发压机经内网向高配业务机发起 **500 万去重成果规模、100 → 300 → 500 并发阶梯压测**，对比 PG vs Neo4j 的 P50/P95/P99、RPS、错误率与 CPU/RAM/IOPS，按 `AGENTS.md §3.1` 归档权威报告至 `reports/perf/`。 | **500 万规模 + 500 并发稳定段硬门禁**：错误率 $<0.1\%$，详情/热检索 P95 $\le 200\text{ms}$，常规复合检索与统计 P95 $\le 500\text{ms}$，有界网络/最短路径 P95 $\le 1000\text{ms}$（与 SRS V2.1 最终阈值对齐）。 |
+| **M3-01** | S1 | `fix/governance-rebased-sort` | **自闭环解决治理台改判（rebase）承接候选沉底问题（后端 + 前端）**：<br>1. 在 `GovernanceController` / `GovernanceMapper` 增加 `sort=createdAt|updatedAt` 与 `rebasedOnly=true|false` 筛选（必要时补 `core V25` 索引）；<br>2. 精修 `GovernanceView.vue`：接入上述筛选胶囊，优化合并预览双栏对比卡与 AI 消歧建议（`advisoryOnly`）徽章排版。 | `GovernanceControllerTest` 与 `smoke-merge-*` 全绿；改判承接候选一键置顶可见。 |
+| **M3-02** | S2 | `feat/ui-ops-and-ingestion` | **重做核心运维台 `OpsView.vue` 与 `IngestionView.vue`**：<br>1. `OpsView`：展示 Outbox/Inbox 水位、PG 重建状态，并**新增 Kùzu 快照版本/增量回放水位/Redis Bloom/向量索引健康卡片**；<br>2. `IngestionView`：用 `.cn-data-table` 与状态胶囊清晰展示各数据源配额、`429` 退避倒计时、任务启停重试及 Parquet 批次交接指引。 | 运维指标一目了然，非管理员访问受权限守卫拦截。 |
+| **M3-03** | S2 | `feat/ui-review-workbenches` | **精修 `ReviewView.vue` 并重做 `RelationReviewView.vue`、`SubmissionQueueView.vue`、`TodosView.vue`**：<br>打造清爽的左右分栏审核台（左侧申请人/成果详情与 S3 证明安全预览，右侧 RapidOCR/Ollama 辅助参考字段 + 通过/驳回操作区），统一待办汇总卡片。 | 审核流转、驳回理由必填校验、OCR 建议带“仅供参考”标识清晰美观。 |
+| **M3-04** | S2 | `feat/ui-audit-citation-ann` | **重做 `AuditView.vue`、`CitationOpsView.vue`、`AnnouncementView.vue`**：<br>用无竖线宽表（`1280px`）+ 顶部紧凑筛选条重构操作审计日志、引用网络与诚信撤稿运维台、系统公告发布管理页。 | 全部 10 个管理页告别灰头方框，视觉与前台完全统一。 |
+| **M3-05** | S3–S4 | `chore/admin-ux-walkthrough` | **管理后台全流程走查与答辩后台演示准备**：配合线上环境验证“异常治理合并、认领审核、诚信撤稿标记、水位监控”四条后台演示动线零瑕疵。 | 后台 10 页无断链、无样式错位、窄屏表格支持平滑横向滚动。 |
 
 ---
 
-### 成员 4：前端 A（Perplexity 设计底座 + 10 个组件 + 13 个前台与门户核心页）— 负责人：`待填`
-
-| 任务单 | 阶段 | 分支名建议 | 精确改动路径与实施细则 | 完成判据（可执行验收） |
+### 成员 4：后端与性能主程（修绿 CI + 500 并发屏障优化 + 检索契约收口与压测）— 负责人：`待填`
+| 单号 | 阶段 | 分支建议 | 具体改造内容与文件 | 完成验收标准（DoD） |
 | --- | --- | --- | --- | --- |
-| **T4-01** | S1 | `feat/ui-perplexity-shell` | **落地 `DESIGN.md` 全局底座与导航骨架（S1 优先合入）**：<br>1. 重构 `frontend/src/styles.css`：写入 `--cn-*` 全套色彩/排版/圆角变量及 `.cn-panel`、`.cn-btn-primary/tonal/outline`、`.cn-table`、`.cn-badge--*` 通用类（兼容旧变量别名防止未改页面瞬间破版）；<br>2. 重构 `App.vue` 与 `router/`：实现 Perplexity 风格左侧安静窄栏（220–240px，分「发现 / 学者工作台 / 治理与运维」三组，窄屏折叠为抽屉）+ 右侧居中阅读画布。 | `npm run typecheck && npm run build && npm test` 全绿；桌面端（1440px）与窄屏（390px）布局无溢出。 |
-| **T4-02** | S2 | `feat/ui-home-search` | **首页、检索结果流与高并发前端防抖改版**：<br>重构 `HomeView.vue`（20px 圆角 `1px` 细线大检索框 Composer）、`SearchView.vue`（分面胶囊、衬线文献条目、`search-max-offset: 10000` 深分页友好提示、批量勾选引文导出）及 `SearchSuggest.vue`（**增加 250ms 输入防抖 + `AbortController` 自动取消过期在途请求**，防止高频输入放大后端并发）、`Pager.vue`、`NatureBadge.vue`。 | 连续快速输入时旧请求被 `abort`，无乱序覆盖；检索筛选、分页、批量勾选正常；`citationView.test.ts` 通过。 |
-| **T4-03** | S2 | `feat/ui-achievement-citation` | **成果详情、引文导出与引文网络组件改版**：<br>重构 `AchievementDetailView.vue`（衬线大标题、作者认领角标、撤稿红/更正橙告警条、等宽字体引文预览与一键复制/下载、302 原文外链按钮、相关成果推荐）及组件 `CitationNetworkPanel.vue`、`CitationTrend.vue`。 | 补充前端单测（覆盖新增格式化/交互纯函数）；撤稿与缺字段告警展示符合 `DESIGN.md` 语义色。 |
-| **T4-04** | S2 | `feat/ui-scholar-network-insight` | **学者主页、合作网络图谱与三大统计洞察页改版**：<br>重构 `ScholarDetailView.vue`、`NetworkView.vue`（近白画布 + `#016a71` 焦点学者高亮 + 悬停共同合格论文提示 + 最短合作路径逐跳论文证据时间轴）、`HotspotView.vue`、`TopicInsightView.vue`、`OrganizationView.vue` 及图表组件 `CoauthorGraph.vue`、`BarList.vue`、`YearTrend.vue`。 | 图谱在大节点数（截断提示 `withinLimits`）下渲染不卡死；1–6 跳路径展示清晰；数字指标统一开启 `tabular-nums`。 |
-| **T4-05** | S2 | `feat/ui-auth-personal-portal` | **登录注册与学者个人门户 5 页改版**：<br>重构 `LoginView.vue`、`RegisterView.vue`、`PortalView.vue`（认领搜索、上传证明附件、认领进度卡片）、`FavoritesView.vue`、`NotificationsView.vue`（站内信已读/归档 + 公告横幅）及组件 `ScholarProfileEditor.vue`、`AsyncBlock.vue`。 | 未登录访问受限门户正确引导登录；异步加载中/空态/错误重试态在 `AsyncBlock.vue` 全局统一。 |
-| **T4-06** | S3–S4 | `fix/ui-public-polish` | **前台细节打磨与 500 万环境联调**：配合线上 500 万级数据，检查超长论文标题、百人合著折叠、高密度子图渲染性能与窄屏响应式细节，修复成员 5 UI 自动化巡检扫出的前台样式缺陷。 | `npm run build` 零警告；线上首屏与交互无白屏、无控制台未捕获异常。 |
+| **M4-01** | S1 | `fix/ci-kuzu-smoke-green` | **【P0 紧急】修绿 GitHub Actions `Kuzu & Ops Smoke`（Exit Code 100）**：<br>改造 `.github/workflows/ci.yml` 第 7 个 Job，用标准 `services: postgres:16-alpine` 容器替代失败的 `apt-get install postgresql-16`（或修正安装源）并调整 `kuzu-isolated-smoke.py` 连接方式；顺带消除 Node 20 / `setup-java@v4` 弃用警告。 | PR 与 `main` 上 GitHub Actions **8/8 Job 全部绿灯**，`kuzu-isolated-smoke.py` 真实跑通。 |
+| **M4-02** | S2 | `feat/barrier-singleflight-500vu` | **攻克 500 并发公开水位屏障瓶颈 + PG 重建重试**：<br>1. `core` `/internal/v1/public-barrier` 改读进程内原子快照（仅写事务推进时刷新，**0 SQL**）；<br>2. `query` `PublicBarrierGuard` 引入 **In-flight Singleflight 飞途请求合并** + Keep-Alive 连接池（严格保持零过期缓存与撤权线性化，消除 500 倍内部 HTTP 放大）；<br>3. `MaintenanceController` 增加持续写入下 PG 重建遇 revision 跳变的退避重试；将 `core`/`query` Hikari、Tomcat、Lettuce 池上限全面环境变量化。 | 新增并发 Singleflight 与撤权即时拒绝单测；并发写入下 `smoke-projection-consistency.py` 通过。 |
+| **M4-03** | S2 | `test/kuzu-pg-contract-align` | **Kùzu 与 PG 公开检索/合作网络契约对照与烟测补齐**：<br>对照 SRS/SPEC V2.1 核验 `/search/achievements` 与 `/search/indexed-*`、`KUZU_SHADOW_COMPARE` 合作网络的一致性，编写 `tests/api/smoke-kuzu-search.py`（覆盖水位滞后 503、游标篡改 409、Bloom 防穿透、302 跳转、关闭 Kùzu 回退 PG）。 | `smoke-kuzu-search.py` 与 `NetworkGraphParityTest` 全绿。 |
+| **M4-04** | S2 | `feat/perf-local-rehearsal` | **本地 1 万～10 万级双栈压测预演**：<br>调优 `tests/perf/load.mjs`（`undici` 连接池）与 `tests/perf/load-kuzu.js`（k6），在本地跑通“Parquet 导出 → Kùzu 快照发布 → Bloom 注入 → 500 VU 压测脚本”全套命令链。 | 压测脚本零自身连接池阻塞，指标正常上报 Prometheus。 |
+| **M4-05** | S3–S4 | `chore/cloud-5m-benchmark` | **最后两周云端高配机 500 万规模 / 100～500+ 并发压测与权威报告**：<br>协同同可用区独立 `k6` 发压机，挂载预构建 `projection.kuzu` 快照完成小样本、10 万真实增量、**≥500 万去重成果 / 100～500+ 并发**正式压测及回退演练，按 `AGENTS.md §3.1` 归档报告至 `reports/perf/`。 | 错误率 $<0.1\%$，P50/P95/P99 满足 SRS NF02 阈值，Grafana 截图与分层计数完整。 |
 
 ---
 
-### 成员 5：前端 B（14 个设置/后台页 + UI 自动化回归）+ PM/QA 69 AC 总控 + 监控与 CD 上线 — 负责人：`待填`
-
-| 任务单 | 阶段 | 分支名建议 | 精确改动路径与实施细则 | 完成判据（可执行验收） |
+### 成员 5：后端 QA 与交付主程（SPEC `T01–T36` 自动化 + `FR16`/UML 核验 + 上云与 69 AC 终验）— 负责人：`待填`
+| 单号 | 阶段 | 分支建议 | 具体改造内容与文件 | 完成验收标准（DoD） |
 | --- | --- | --- | --- | --- |
-| **T5-01** | S1 | `docs/ac-69-traceability` | **定稿原件校验与 69 AC 追踪总表建立**：<br>1. 取回 2026-11-11《软件系统分析与设计.zip》原件，核对 `docs/course/课程定稿索引.md` 中的 4 个 SHA-256；<br>2. 重点核准 NF 性能条款（500 万规模、并发门槛、各接口精确 P95 指标），汇总编写 `docs/course/AC-69-TRACEABILITY.md`，在 GitHub 建 Issue 并设置 `main` 分支保护。 | SHA-256 核验记录真实可查；69 条 AC（含容量/并发/P95 条款）100% 明确对应验证脚本。 |
-| **T5-02** | S2 | `feat/ui-settings-submissions` | **账号设置与投稿/成果认领管理 4 页改版**：<br>使用 `DESIGN.md` 第 6 节约定的 `--cn-*` 与 `.cn-panel`/`.cn-table` 重构 `AccountSettingsView.vue`（改密、注销申请状态）、`PortalSubmissionsView.vue`（多步投稿表单与草稿/审核态）、`PortalContributionsView.vue`、`NotFoundView.vue`。 | 表单校验、注销二次确认、投稿提交流程顺畅；`npm run typecheck && npm run build` 全绿。 |
-| **T5-03** | S2 | `feat/ui-governance-review` | **治理与审核工作台 5 页改版（对接后端修复项）**：<br>重构 `GovernanceView.vue`（**新增“按最近更新 `updatedAt` 排序”与“仅看改判承接候选 `rebasedOnly`”开关**，对接 `T2-02`；保留合并预览对比面板）、`ReviewView.vue`（展示认领证明预览 + **对接 `T1-04` 的 OCR 预提取参考字段**）、`RelationReviewView.vue`、`SubmissionQueueView.vue`、`TodosView.vue`。 | 治理改判后承接候选一键筛出可见；认领审核支持填写通过/驳回理由并触发回执。 |
-| **T5-04** | S2 | `feat/ui-ops-audit-admin` | **采集、引文、审计与系统运维 5 页改版**：<br>重构 `IngestionView.vue`（数据源启停、任务进度、退避倒计时、对接 `T2-04` 批量文件导入入口）、`CitationOpsView.vue`、`AuditView.vue`（`1px` 细线审计检索宽表，`1280px` 容器）、`OpsView.vue`（**对接 `T3-02`/`T3-03` 展示 Outbox/Inbox 水位、投影重建重试状态、Neo4j 图回填与对账面板**）、`AnnouncementView.vue`。 | 管理端全部页面对非管理员账号严格受服务端鉴权与路由守卫保护，无死链、无孤儿页。 |
-| **T5-05** | S2 | `chore/ui-tests-and-grafana` | **UI 自动化回归 + Prometheus/Grafana/Alertmanager 告警 + CodeArts 交付对齐**：<br>1. 更新 `tests/ui/` 下 9 个脚本适配 Perplexity 新界面；<br>2. 新增 `ops/monitoring/`（Prometheus + Grafana 分位延迟/水位/毒事件看板 + **Alertmanager 针对延迟超标/水位滞后/`401/403` 越权拒绝突增触发邮件告警**）；<br>3. 准备 64G 高配机内存倾斜模板（PG `shared_buffers` `8G`、图/检索缓冲 `26G`、双 Redis `14G`）并对齐华为云 CodeArts / SDD 过程记录。 | 本地整栈下 `audit-site.mjs` 与 `audit-controls.mjs` 0 失败；模拟 `403` 突增可触发 Alertmanager 告警路由。 |
-| **T5-06** | S3–S4 | `chore/final-cloud-release` | **高配主服（挂载 `/data`）+ 独立发压机部署 + S3 `/backups/` 异地容灾演练与终稿打包**：<br>1. 初始化高配主服（极速 SSD 挂载 `/data` 存库与索引，遵守跨架构只传 `pg_dump` 与 Parquet 约束）与同可用区独立发压机，跑通 `cd-deploy`；<br>2. 扩展 `pg-backup.sh` 定时将**对齐 Outbox 水位的 PG 逻辑备份上传至 S3 私有桶 `/backups/`**，并执行跨环境异地恢复闭环演练；<br>3. 汇总 69 AC 终验结果、CodeArts/AI 使用声明与最终提交归档包。 | `cd-deploy` 全绿且外网冒烟全 200；S3 异地备份恢复行数 100% 对齐；`ops/verify/security-scan.sh` 0 告警。 |
+| **M5-01** | S1 | `chore/repo-privacy-and-uml` | **【P0】仓库隐私合规收口、分支对齐与 3 张 UML 图源修正**：<br>1. 协同管理员将 `final-code` 设为 Private（或筛查脱敏 `docs/course/` 实名过程文件），将 `dev` 同步至 `main`；<br>2. 按 `03-现行需求追踪与双组评审闭环.md` §78 修正 3 处 UML 图源差异（`FR12` 四类共同成果 vs `IN01` 论文子图、认领活动图三泳道、认领申请状态与 `Authorship` 状态分离）并重新渲染导出。 | 隐私风险清零；图源 `.puml/.dot` 与导出图一致且无手改痕迹。 |
+| **M5-02** | S2 | `test/spec-t01-t36-suite` | **SPEC 书面固定样例 `T01–T36` 全量 JUnit 自动化**：<br>对照 `02-SPEC-03组-可御风雪可燃冰.docx` 将 `T01–T36`（含 `T24 → FR15-03`、`T36 → FR15-06`、清洗/去重/消歧/认领守卫固定样例）编写为可重复执行的 JUnit 5 参数化测试集，解决追踪表“目前没有机器运行记录”缺口。 | `./mvnw -B verify` 自动执行全部 36 个 SPEC 固定样例且 100% 通过，三服务覆盖率均 $\ge 80\%$。 |
+| **M5-03** | S2 | `feat/fr16-four-types-verify` | **四类成果（论文/专利/项目/获奖 `FR16`）合规样本与 API 烟测补齐**：<br>1. 核查专利/科研项目/获奖在采集、去重、统计与 `FR12` 建边中的完整性，严格落实数据源再展示许可核查（无授权来源严禁抓取再分发，演示数据显式标 `SIMULATED`）；<br>2. 编写 `tests/api/smoke-email-smtp.py` 与 `smoke-ai-assist.py`（验证邮箱绑定、SMTP Mock、S3 证明鉴权与到期清理、`advisoryOnly=true`）。 | 本地整栈跑通 `bash tests/api/run-all.sh`，新增脚本全部通过。 |
+| **M5-04** | S2 | `chore/observability-verify` | **可观测性与告警链路本地演练**：<br>使用 `ops/compose/compose.observability.yaml` 验证 Prometheus 抓取、`kuzu-dashboard.json` 面板渲染及 `kuzu-alerts.yml`（`401/403` 越权突增、5xx、P95 超标、水位滞后）触发 Alertmanager 告警路由。 | 模拟异常请求可在 Alertmanager 观察到告警触发。 |
+| **M5-05** | S3–S4 | `chore/cloud-deploy-and-69ac` | **最后两周上云发布、S3 异地恢复演练与 69 AC 终验归档**：<br>1. 初始化云主机（`compose.huawei-32g.yaml` / `install-server.sh` + `install-web-sync.sh`），配置 GitHub Secrets 跑通手动审批 `cd-deploy`；<br>2. 执行 `ops/backup/s3-backup.py` + `ops/perf/restore-drill.sh` 完成对齐 Outbox 水位的异地恢复对账；<br>3. 将 `03-现行需求追踪与双组评审闭环.md` 中 **69 条 AC 从 `NOT RUN` 全部更新为实测证据**，组织双组成员真实签认打包。 | `cd-deploy` 外网冒烟全 `200`；备份恢复行数 100% 对齐；`security-scan.sh` 0 告警；69 条 AC 100% 闭环。 |
 
 ---
 
-## 三、 四阶段分人验收清单（每个阶段结束时逐人交账）
+## 三、 四阶段推进与逐人交账时间表
 
-### 阶段 1（S1）：基线对齐与骨架冻结（第 1 周前半｜纯本地）
-
-| 成员 | 本阶段必须交付的具体产物 | 验收命令 / 判据 |
+| 阶段 | 时间窗口 | 本阶段全员硬性验收门禁（全部达标进入下一阶段） |
 | --- | --- | --- |
-| **成员 1** | 本机 JDK 21 环境就绪；`identity/portal/notification` 12 个 Controller 的 AC 核查小表 (`T1-01`) | `./mvnw -B -pl services/core-service test` → `BUILD SUCCESS` |
-| **成员 2** | 本机 JDK 21 环境就绪；`catalog/governance/integrity/taxonomy` + `ingestion` 的 AC 核查小表 (`T2-01`) | `./mvnw -B -pl services/ingestion-service test` → `BUILD SUCCESS` |
-| **成员 3** | 隔离测试库（`55432`/`16379`/`17687`）拉起并跑通 `query-service` 全部 5 个 `*IT` (`T3-01`) | `./mvnw -B -pl services/query-service -Pci -Dcn.it.skip=false verify` → 0 失败 |
-| **成员 4** | 合入 `styles.css`（`--cn-*` tokens）+ `App.vue` Perplexity 左侧窄栏骨架 PR (`T4-01`) | `cd frontend && npm run typecheck && npm run build && npm test` → 全绿 |
-| **成员 5** | 原件 ZIP SHA-256 核对结论 + `docs/course/AC-69-TRACEABILITY.md`（锁定 SRS V2.1 的 P95/并发精确数值）(`T5-01`) | GitHub Actions `ci.yml` 7 个 Job 在 `main` 分支全部绿灯 |
-
----
-
-### 阶段 2（S2）：功能补齐、500 并发架构改造与 27 页改版（第 1 周后半 ～ 倒数第 3 周｜本地 + CI）
-
-| 成员 | 本阶段必须交付的具体产物 | 验收命令 / 判据 |
-| --- | --- | --- |
-| **成员 1** | 异步 SMTP 回执（`V24`）+ `core` 公开水位内存快照（0 SQL）+ 连接池环境变量化 + OCR 预提取 (`T1-02`～`T1-05`) | `core` 覆盖率 $\ge 80\%$；`ClaimConcurrencyIT` 及 `smoke-portal*` 全过；水位接口 P99 $<5\text{ms}$ |
-| **成员 2** | 治理改判筛选修复 + 详情接口防 404 穿透缓存 + 500 万级分片 `COPY`/Parquet 高速导入工具 (`T2-02`～`T2-05`) | `core` & `ingestion` 覆盖率 $\ge 80\%$；3 个多源/消歧 IT 与 `smoke-merge-*`/`smoke-ingestion.sh` 全过 |
-| **成员 3** | `PublicBarrierGuard` Singleflight 合并 + 统计预聚合/版本化缓存（`V8`）+ 500 万高速建图脚本 + `load.mjs`/`k6` 500 VU 套件 (`T3-02`～`T3-05`) | 本机预演成功率 $>99.9\%$；`explain.sql` 全走索引；`/actuator/prometheus` 暴露 P95 与连接池指标 |
-| **成员 4** | 10 个组件（含 `SearchSuggest` 防抖+`AbortController`）+ 13 个前台与门户核心页完成 Perplexity 升级 (`T4-02`～`T4-05`) | 13 个页面空态/错误态/深分页提示完备；`npm run typecheck && npm run build && npm test` 全绿 |
-| **成员 5** | 14 个设置与后台页升级 + `tests/ui/*.mjs` 9 脚本全绿 + Grafana P95 看板与 Nginx/PG/OS 500 并发配置模板 (`T5-02`～`T5-05`) | 本地整栈下 `audit-site.mjs`、`audit-controls.mjs`、`bash tests/api/run-all.sh` 全通过 |
-
----
-
-### 阶段 3（S3）：高配服务器 + 独立发压机部署与 **500 万规模 / 500 并发 / P95** 验收（倒数第 2 周）
-
-| 成员 | 本阶段必须交付的具体产物 | 验收命令 / 判据 |
-| --- | --- | --- |
-| **成员 1** | 线上真实 QQ SMTP 审核回执验证（验证后切回 `SMTP_ENABLED=false` 进入压测）(`T1-06` 前半) | 真实邮箱收到回执；500 并发压测期 `core` 屏障接口零超时、零连接池饥饿 |
-| **成员 2** | 协助执行 500 万分片高速灌库 + 线上真实公开源增量采集与治理积压清理 (`T2-06` 前半) | 500 万落库无 OOM；真实源增量抓取零死循环，详情 404 攻击不打穿数据库 |
-| **成员 3** | 独立发压机执行 **500 万去重成果 + 100/300/500 并发阶梯压测**，产出 PG vs Neo4j 权威对比报告 (`T3-06`) | **500 万 + 500 并发稳定段**：错误率 $<0.1\%$，热检索/详情 P95 $\le 200\text{ms}$，常规检索/统计 P95 $\le 500\text{ms}$，有界网络/路径 P95 $\le 1000\text{ms}$ |
-| **成员 4** | 500 万真实库下前台检索、百人合著、高密度合作网络子图与引文导出线上体验调优 (`T4-06` 前半) | 线上 500 万库下检索页、详情页、网络页首屏与交互流畅无卡死 |
-| **成员 5** | 高配主服 + 独立发压机初始化、应用 500 并发内核/Nginx/PG 参数、`cd-deploy` 全绿上线与 Grafana 监控 (`T5-06` 前半) | `cd-deploy` 绿灯；外网冒烟三项全 `200`；Grafana 完整记录 500 并发期 P95 与资源水位 |
-
----
-
-### 阶段 4（S4）：500 万级容灾恢复演练、69 AC 终验与课程交付归档（最后 1 周）
-
-| 成员 | 本阶段必须交付的具体产物 | 验收命令 / 判据 |
-| --- | --- | --- |
-| **成员 1** | 学者门户“注册→认领→审核→回执→注销”答辩演示数据与脚本 (`T1-06` 后半) | 现场演示零报错，权限隔离反例（越权 403/404）可随时演示 |
-| **成员 2** | `REAL / SIMULATED / MIXED` 六项数据质量口径终盘对账单 (`T2-06` 后半) | 六个统计口径前后闭合，严格区分真实收录与 500 万 `SIMULATED` 容量压测数据 |
-| **成员 3** | Neo4j 故障降级演练（停 Neo4j 验证 500 万库下查询无缝回退 PG、恢复后水位追平）(`T3-06` 收尾) | 故障注入期间 `/public/network/*` 不出脏数据，恢复后对账 `0 diff` |
-| **成员 4** | 全站最新高分辨率演示截图（配合 `shoot-pages.mjs`）与前端构建终检 (`T4-06` 后半) | 全站无旧风格残留、无断链、无控制台报错 |
-| **成员 5** | 500 万级备份恢复演练归档（记录 RTO）+ `AC-69-TRACEABILITY.md` 终验闭环 + 安全扫描与提交包打包 (`T5-06` 后半) | `bash ops/verify/security-scan.sh` 0 告警；备份恢复表行数 100% 一致；课程提交包复查可正常打开 |
+| **S1：止血与美底座** | 第 1～3 天（纯本地 + CI） | 1. 成员 4 修绿 CI `Kuzu & Ops Smoke`，达成 **GitHub Actions 8/8 全绿**（`M4-01`）；<br>2. 成员 1 合入去 `SimSun` 新 `styles.css` + `<CnIcon>` + 双层 `<SearchComposer>` + 净化版 `App.vue`（`M1-01`）；<br>3. 成员 2 完成登录/注册/404 极简改版（`M2-01`）；成员 3 完成治理 `updatedAt`/`rebasedOnly` 前后端闭环（`M3-01`）；成员 5 完成仓库隐私收口与 3 张 UML 修正（`M5-01`）。 |
+| **S2：全站焕新与高并发/规则闭环** | 主力开发期（至倒数第 3 周末，纯本地 + CI） | 1. **前端 28 个页面 100% 完成真·Perplexity 视觉升级**，无杂符图标、无老式灰头表头、无双搜索框（`M1-02~04`、`M2-02~04`、`M3-02~04`）；<br>2. **高并发屏障 Singleflight + 0-SQL 快照**落地，本地 1 万～10 万级压测预演通过（`M4-02~04`）；<br>3. **SPEC `T01–T36` 全部自动化通过**，`tests/ui` 9 脚本与 `tests/api/run-all.sh` 全绿，三服务覆盖率 $\ge 80\%$（`M2-05`、`M5-02~04`）。 |
+| **S3：高配云端上线与 500 万压测** | 倒数第 2 周（启用高配云主机 + 独立发压机） | 1. 成员 5 跑通 `cd-deploy` 上线与 Grafana/Alertmanager 告警监控（`M5-05` 前半）；<br>2. 成员 4 协同独立 `k6` 发压机完成 **≥500 万去重成果、100～500+ 并发**正式压测与 Kùzu→PG 故障回退演练，输出完整性能报告（`M4-05`）；<br>3. 成员 1、2、3 完成线上 500 万真实/合成数据下的前后台视觉与交互终调（`M1-05`、`M2-05`、`M3-05`）。 |
+| **S4：异地容灾演练与 69 AC 交付** | 最后 1 周（收尾答辩） | 1. 完成 `s3-backup.py` + `restore-drill.sh` 异地备份恢复与行数对账；<br>2. `03-现行需求追踪与双组评审闭环.md` **69 条 AC 全部填入真实运行证据**；<br>3. `ops/verify/security-scan.sh` 0 告警，双组成员完成真实签认并导出最终课程交付压缩包。 |
