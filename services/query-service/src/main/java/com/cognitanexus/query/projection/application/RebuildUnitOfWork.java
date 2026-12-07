@@ -64,6 +64,10 @@ class RebuildUnitOfWork {
   @Transactional
   public ConsumerProgress switchTo(String consumerId, String generation, long publishedRevision) {
     ConsumerProgress locked = inbox.lockProgress(consumerId);
+    if (locked.publishedRevision() > publishedRevision) {
+      throw new RebuildAborted(
+          "新代回放水位 " + publishedRevision + " 落后于当前发布水位 " + locked.publishedRevision());
+    }
     maintenance.markGenerationReady(generation);
     maintenance.switchGeneration(consumerId, generation, publishedRevision);
     if (!locked.activeGeneration().equals(generation)) {

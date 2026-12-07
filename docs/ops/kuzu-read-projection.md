@@ -162,6 +162,20 @@ python ops/verify/kuzu-isolated-smoke.py \
 
 该命令在临时目录启动只监听回环地址的数据库、Query 和 Core 水位桩，验证真实 Flyway、投影导出、BM25 游标、HNSW 构建、合作路径证据、REAL／ALL 作用域、内部路由鉴权、撤权拒绝、事件隔离和 Prometheus 指标。输入使用合成论文和向量，脚本退出时停止测试进程。
 
+CI 还使用独立 Redis 和打包后的 Core 运行接口及重建回归。安装 `pyarrow`、`psycopg[binary]` 和 `redis>=5,<7` 后，可用一次性服务本地复跑：
+
+```bash
+python tests/api/smoke-kuzu-search.py \
+  services/query-service/target/query-service-0.2.0.jar \
+  ops/local/export-kuzu-projection.py /path/to/scratch \
+  --pg-bin /path/to/postgresql/bin --redis-service-port 16379 \
+  --core-jar services/core-service/target/core-service-0.2.0.jar
+```
+
+传入 `--pg-service-port` 时，使用回环地址的空 `cn_kuzu_smoke` 数据库、可创建测试数据库的 `cn_smoke` 账号及环境变量 `CN_KUZU_SMOKE_PG_PASSWORD`。脚本还会创建独立的 `cn_kuzu_core_smoke`，写入合成论文和临时登录会话。同一批样本覆盖 Kùzu 与 PostgreSQL 的公开筛选和路径证据、图查询降级、Redis Bloom、游标冲突、水位滞后和授权全文跳转。
+
+Query 维护入口 `POST /internal/v1/maintenance/rebuild` 在 Core 导出修订跳变时按 200 ms、400 ms 退避，单次请求最多尝试三轮。每轮重新读取目录修订并创建独立的投影代。返回的 `attempts` 是本次请求的实际尝试次数，运行记录可通过 `GET /internal/v1/maintenance/generations` 查询。持续跳变时最后一轮返回 `ABORTED`，失败代仍由既有清理入口回收。
+
 ## QQ SMTP 本地检查
 
 在本地忽略的 `.env` 填写发送账号 `SMTP_USERNAME` 与授权码，并启用 `SMTP_ENABLED=true` 后，执行 `python ops/local/check-qq-smtp.py`。检查只做 QQ 的 TLS 连接和认证。账号已通过 `V24` 支持已验证邮箱绑定与事务后异步 `email_outbox` 投递；并发压测期保持 `SMTP_ENABLED=false` 防止外部邮箱频控。
