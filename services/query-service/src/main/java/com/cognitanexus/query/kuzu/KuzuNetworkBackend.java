@@ -82,21 +82,23 @@ public class KuzuNetworkBackend implements GraphNetworkBackend {
         || !postgres.activeGeneration().equals(barrier.activeGeneration())) {
       throw new BusinessException(ErrorCode.VIEW_UPDATING, "合作网络版本已更新，请重试");
     }
-    return snapshots.read(
+    return snapshots.readSession(
         barrier.activeGeneration(),
         barrier.publishedRevision(),
-        connection -> {
+        session -> {
           GraphFilterCriteria effective =
               criteria == null ? GraphFilterCriteria.realOnly() : criteria;
+          boolean allReal = session.capabilities().allReal();
           var graphs =
               new CollaborationGraphService(
-                  new KuzuCollaborationRepository(connection, barrier.publishedRevision()),
+                  new KuzuCollaborationRepository(
+                      session.connection(), barrier.publishedRevision(), allReal),
                   limits.graphMaxNodes(),
                   limits.graphMaxEdges(),
                   limits.graphBudgetMillis());
           var service = new NetworkGraphQueryService(graphs, mapper, limits, this::status);
           Optional<GraphPathResult> nativeResult =
-              KuzuNativeShortestPath.tryFind(connection, from, to, effective);
+              KuzuNativeShortestPath.tryFind(session.connection(), from, to, effective, allReal);
           return nativeResult
               .map(result -> service.formatShortestPath(barrier, from, to, effective, result))
               .orElseGet(() -> service.shortestPath(barrier, from, to, effective));
@@ -110,13 +112,16 @@ public class KuzuNetworkBackend implements GraphNetworkBackend {
         || !postgres.activeGeneration().equals(barrier.activeGeneration())) {
       throw new BusinessException(ErrorCode.VIEW_UPDATING, "合作网络版本已更新，请重试");
     }
-    return snapshots.read(
+    return snapshots.readSession(
         barrier.activeGeneration(),
         barrier.publishedRevision(),
-        connection -> {
+        session -> {
           var graphs =
               new CollaborationGraphService(
-                  new KuzuCollaborationRepository(connection, barrier.publishedRevision()),
+                  new KuzuCollaborationRepository(
+                      session.connection(),
+                      barrier.publishedRevision(),
+                      session.capabilities().allReal()),
                   limits.graphMaxNodes(),
                   limits.graphMaxEdges(),
                   limits.graphBudgetMillis());

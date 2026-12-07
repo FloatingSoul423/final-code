@@ -102,6 +102,75 @@ class KuzuSnapshotsTest {
     }
   }
 
+  @Test
+  void multiTermSearchPrefersConjunctiveAndFallsBackToDisjunctiveAndIsolatesFastReads()
+      throws IOException {
+    Path root = temporary.resolve("snapshots-conj");
+    Path dir = Files.createDirectory(temporary.resolve("conj-input"));
+    try (var db = new Database();
+        var conn = new Connection(db)) {
+      writeSource(
+          conn,
+          dir,
+          "works",
+          """
+          UNWIND [
+            {id:'both', title:'Neural network optimization', abs:CAST(NULL AS STRING), kind:'PAPER', nature:'REAL'},
+            {id:'only1', title:'Neural biology review', abs:CAST(NULL AS STRING), kind:'PAPER', nature:'REAL'},
+            {id:'only2', title:'Computer network routing', abs:CAST(NULL AS STRING), kind:'PAPER', nature:'REAL'}
+          ] AS w
+          RETURN w.id AS id, w.title AS title, w.abs AS abstract_text, w.kind AS kind, w.nature AS nature
+          """);
+      writeSource(conn, dir, "scholars", "RETURN 's1' AS id");
+      writeSource(conn, dir, "authorships", "RETURN 's1' AS scholar_id, 'both' AS work_id");
+    }
+    Files.writeString(
+        dir.resolve("manifest.properties"),
+        "generation=conj\nrevision=1\nworks=3\nscholars=1\nauthorships=1\n");
+    String snapId = KuzuSnapshotBuilder.build(root, dir, BUFFER);
+    KuzuSnapshotBuilder.publish(root, snapId, BUFFER);
+
+    try (var snapshots = new KuzuSnapshots(root, BUFFER, 2000, 1, false, 2, 0L)) {
+      snapshots.refresh();
+
+      // Multi-term conjunctive AND returns only the paper containing both terms
+      var andQuery = new KuzuSearchQuery("neural network", "REAL", null, null, null, 10);
+      var andOutcome = snapshots.searchWithMode("conj", 1, snapId, andQuery, null, 10);
+      assertThat(andOutcome.conjunctive()).isTrue();
+      assertThat(andOutcome.hits()).extracting(KuzuSnapshots.Hit::id).containsExactly("both");
+
+      // Multi-term with no conjunctive intersection falls back cleanly to OR
+      var fallbackQuery = new KuzuSearchQuery("neural routing", "REAL", null, null, null, 10);
+      var fallbackOutcome = snapshots.searchWithMode("conj", 1, snapId, fallbackQuery, null, 10);
+      assertThat(fallbackOutcome.conjunctive()).isFalse();
+      assertThat(fallbackOutcome.hits())
+          .extracting(KuzuSnapshots.Hit::id)
+          .containsExactlyInAnyOrder("both", "only1", "only2");
+
+      // Fast-lane permit succeeds even while the single heavy searchPermit is occupied
+      snapshots.read(
+          "conj",
+          1,
+          heavyConn -> {
+            assertThatThrownBy(() -> snapshots.search("conj", 1, "neural", "REAL", 5))
+                .isInstanceOfSatisfying(
+                    BusinessException.class,
+                    ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
+            KuzuWorkLookup.Work fastWork =
+                snapshots.readFastSession(
+                    "conj",
+                    1,
+                    snapId,
+                    session ->
+                        KuzuWorkLookup.find(
+                            session.connection(), "both", "REAL", 1, session.capabilities()));
+            assertThat(fastWork.id()).isEqualTo("both");
+            assertThat(fastWork.title()).isEqualTo("Neural network optimization");
+            return null;
+          });
+    }
+  }
+
   private static void assertUpdating(KuzuSnapshots snapshots, String generation, long revision) {
     assertThatThrownBy(() -> snapshots.search(generation, revision, "graph", "ALL", 2))
         .isInstanceOfSatisfying(

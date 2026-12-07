@@ -6,8 +6,10 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `../../compose.yaml` | 全栈基础拓扑：PostgreSQL 16 + 两个 Redis + 三个服务 + nginx |
+| `../../compose.yaml` | 全栈基础拓扑：PostgreSQL 16 + 两个 Redis + 三个服务 + nginx + 可选 AI 辅助（RapidOCR / FastEmbed / Ollama） |
 | `compose.server.yaml` | 服务器覆盖：不外露数据库、图库与后端端口，只保留前端一个入口 |
+| `compose.observability.yaml` | 可观测性覆盖：Prometheus + Grafana + Alertmanager（抓取三服务指标与 Kùzu/Lucene 检索分位延迟） |
+| `compose.huawei-32g.yaml` | 华为云 32 GiB 经济只读挂载覆盖：将预构建 Kùzu 缓冲池限额设为 14 GiB（64G/128G 高配机可按环境变量调高） |
 | `compose.test-infra.yaml` | 隔离测试基础设施：PostgreSQL 16 + Redis 8 + Neo4j 5.26（不构建应用镜像，端口/数据卷与开发环境分开） |
 | `init-databases.sh` | 数据卷首启时创建三个库与六个角色（owner/app 分离）；开发与测试基础设施共用同一份定义 |
 | `maven-settings.xml` | 容器内 Maven 构建参数（阿里云镜像，不指定本地仓库路径） |
@@ -15,11 +17,10 @@
 服务镜像定义位于各自的服务目录：`services/*/Dockerfile`；前端镜像定义位于 `frontend/Dockerfile`，
 配套 `frontend/nginx.conf`。
 
-## 图数据库（Neo4j）与测试基础设施
+## 读投影引擎（Kùzu + 嵌入式 Lucene / 可选 Neo4j 对照）
 
-`compose.yaml` 增加了 Neo4j 5.26 Community 服务，但 query-service 的图投影**默认关闭**
-（`CN_QUERY_GRAPH_ENABLED=false`）：不连图库、不执行 DDL，合作网络仍由 PostgreSQL 提供。
-开启后图只作为读优化，图库不可用或投影落后时降级回 PG，边界见 ADR-005。
+- **当前主推读投影（ADR-006 + ADR-007）**：由 `query-service` 独占只读挂载预构建快照目录（`CN_KUZU_SNAPSHOT_ROOT`，含 `projection.kuzu` 与可选伴生 `lucene/`），默认通过 `CN_KUZU_ENABLED=true`、`CN_KUZU_PUBLIC_SEARCH_ENABLED=true`、`CN_KUZU_LUCENE_ENABLED=true` 启用，不新增独立图库或独立搜索集群容器，详细参数见 [docs/ops/kuzu-read-projection.md](../../docs/ops/kuzu-read-projection.md)。
+- **历史 Neo4j 路由（ADR-005）**：`compose.yaml` 仍保留 Neo4j 5.26 Community 服务作为对照与回退，query-service 的 Neo4j 图投影**默认关闭**（`CN_QUERY_GRAPH_ENABLED=false`）；图库不可用或投影落后时自动降级回 PostgreSQL。
 
 隔离测试基础设施不要用本文件：
 

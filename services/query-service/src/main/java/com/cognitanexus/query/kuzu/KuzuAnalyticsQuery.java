@@ -18,116 +18,187 @@ final class KuzuAnalyticsQuery {
 
   static Facets facets(
       Connection connection, String generation, long revision, String dataNature, int limit) {
+    return facets(
+        connection,
+        generation,
+        revision,
+        dataNature,
+        limit,
+        KuzuSnapshotBuilder.readCapabilities(connection));
+  }
+
+  static Facets facets(
+      Connection connection,
+      String generation,
+      long revision,
+      String dataNature,
+      int limit,
+      KuzuSnapshotBuilder.SnapshotCapabilities caps) {
     if (limit < 1 || limit > MAX_FACET_LIMIT) {
       throw BusinessException.invalidArgument("分面 limit 必须在 1 到 " + MAX_FACET_LIMIT + " 之间");
     }
     String nature = DataNatureScope.label(DataNatureScope.normalize(dataNature));
+    boolean unfiltered = "ALL".equals(nature) || (caps.allReal() && "REAL".equals(nature));
     List<FacetBucket> types =
         bucketQuery(
             connection,
-            """
-            MATCH (w:Work)
-            WHERE $nature = 'ALL' OR w.nature = $nature
-            RETURN w.kind AS label, count(*) AS cnt
-            ORDER BY cnt DESC, label ASC
-            LIMIT $limit
-            """,
-            nature,
+            unfiltered
+                ? """
+                  MATCH (w:Work)
+                  RETURN w.kind AS label, count(*) AS cnt
+                  ORDER BY cnt DESC, label ASC
+                  LIMIT $limit
+                  """
+                : """
+                  MATCH (w:Work)
+                  WHERE w.nature = $nature
+                  RETURN w.kind AS label, count(*) AS cnt
+                  ORDER BY cnt DESC, label ASC
+                  LIMIT $limit
+                  """,
+            unfiltered ? null : nature,
             limit);
     List<FacetBucket> topics =
-        KuzuSnapshotBuilder.hasGraphScopes(connection)
+        caps.graphScopes()
             ? bucketQuery(
                 connection,
-                """
-                MATCH (w:Work)
-                WHERE ($nature = 'ALL' OR w.nature = $nature) AND size(w.topic_ids) > 0
-                UNWIND w.topic_ids AS t
-                RETURN t AS label, count(*) AS cnt
-                ORDER BY cnt DESC, label ASC
-                LIMIT $limit
-                """,
-                nature,
+                unfiltered
+                    ? """
+                      MATCH (w:Work)
+                      WHERE size(w.topic_ids) > 0
+                      UNWIND w.topic_ids AS t
+                      RETURN t AS label, count(*) AS cnt
+                      ORDER BY cnt DESC, label ASC
+                      LIMIT $limit
+                      """
+                    : """
+                      MATCH (w:Work)
+                      WHERE w.nature = $nature AND size(w.topic_ids) > 0
+                      UNWIND w.topic_ids AS t
+                      RETURN t AS label, count(*) AS cnt
+                      ORDER BY cnt DESC, label ASC
+                      LIMIT $limit
+                      """,
+                unfiltered ? null : nature,
                 limit)
             : List.of();
     List<FacetBucket> organizations =
-        KuzuSnapshotBuilder.hasGraphScopes(connection)
+        caps.graphScopes()
             ? bucketQuery(
                 connection,
-                """
-                MATCH (w:Work)
-                WHERE ($nature = 'ALL' OR w.nature = $nature) AND size(w.organizations) > 0
-                UNWIND w.organizations AS o
-                RETURN o AS label, count(*) AS cnt
-                ORDER BY cnt DESC, label ASC
-                LIMIT $limit
-                """,
-                nature,
+                unfiltered
+                    ? """
+                      MATCH (w:Work)
+                      WHERE size(w.organizations) > 0
+                      UNWIND w.organizations AS o
+                      RETURN o AS label, count(*) AS cnt
+                      ORDER BY cnt DESC, label ASC
+                      LIMIT $limit
+                      """
+                    : """
+                      MATCH (w:Work)
+                      WHERE w.nature = $nature AND size(w.organizations) > 0
+                      UNWIND w.organizations AS o
+                      RETURN o AS label, count(*) AS cnt
+                      ORDER BY cnt DESC, label ASC
+                      LIMIT $limit
+                      """,
+                unfiltered ? null : nature,
                 limit)
             : List.of();
     List<YearBucket> years =
-        KuzuSnapshotBuilder.hasSearchYears(connection)
-            ? yearQuery(connection, nature, limit)
-            : List.of();
+        caps.searchYears() ? yearQuery(connection, unfiltered ? null : nature, limit) : List.of();
     return new Facets(generation, revision, nature, types, topics, organizations, years);
   }
 
   static Overview overview(
       Connection connection, String generation, long revision, String dataNature) {
+    return overview(
+        connection,
+        generation,
+        revision,
+        dataNature,
+        KuzuSnapshotBuilder.readCapabilities(connection),
+        false);
+  }
+
+  static Overview overview(
+      Connection connection,
+      String generation,
+      long revision,
+      String dataNature,
+      KuzuSnapshotBuilder.SnapshotCapabilities caps,
+      boolean readOnlySnapshot) {
     String nature = DataNatureScope.label(DataNatureScope.normalize(dataNature));
+    boolean unfiltered = "ALL".equals(nature) || (caps.allReal() && "REAL".equals(nature));
     long totalWorks =
-        scalarCount(
-            connection,
-            "MATCH (w:Work) WHERE $nature = 'ALL' OR w.nature = $nature RETURN count(*)",
-            nature);
+        unfiltered
+            ? KuzuCypher.count(connection, "MATCH (:Work)")
+            : scalarCount(
+                connection, "MATCH (w:Work) WHERE w.nature = $nature RETURN count(*)", nature);
     long distinctScholars =
-        scalarCount(
-            connection,
-            """
-            MATCH (s:Scholar)-[:Authored]->(w:Work)
-            WHERE $nature = 'ALL' OR w.nature = $nature
-            RETURN count(DISTINCT s.id)
-            """,
-            nature);
+        unfiltered && readOnlySnapshot
+            ? KuzuCypher.count(connection, "MATCH (:Scholar)")
+            : (unfiltered
+                ? scalarCountUnfiltered(
+                    connection,
+                    "MATCH (s:Scholar)-[:Authored]->(:Work) RETURN count(DISTINCT s.id)")
+                : scalarCount(
+                    connection,
+                    """
+                    MATCH (s:Scholar)-[:Authored]->(w:Work)
+                    WHERE w.nature = $nature
+                    RETURN count(DISTINCT s.id)
+                    """,
+                    nature));
     long qualifiedAuthorships =
-        scalarCount(
-            connection,
-            """
-            MATCH (:Scholar)-[:Authored]->(w:Work)
-            WHERE $nature = 'ALL' OR w.nature = $nature
-            RETURN count(*)
-            """,
-            nature);
-    Long citations =
-        KuzuSnapshotBuilder.hasCitations(connection)
-            ? scalarCount(
+        unfiltered
+            ? KuzuCypher.count(connection, "MATCH (:Scholar)-[:Authored]->(:Work)")
+            : scalarCount(
                 connection,
                 """
-                MATCH (a:Work)-[:Cites]->(b:Work)
-                WHERE ($nature = 'ALL' OR a.nature = $nature)
-                  AND ($nature = 'ALL' OR b.nature = $nature)
+                MATCH (:Scholar)-[:Authored]->(w:Work)
+                WHERE w.nature = $nature
                 RETURN count(*)
                 """,
-                nature)
+                nature);
+    Long citations =
+        caps.citations()
+            ? (unfiltered
+                ? KuzuCypher.count(connection, "MATCH (:Work)-[:Cites]->(:Work)")
+                : scalarCount(
+                    connection,
+                    """
+                    MATCH (a:Work)-[:Cites]->(b:Work)
+                    WHERE a.nature = $nature AND b.nature = $nature
+                    RETURN count(*)
+                    """,
+                    nature))
             : null;
     Map<String, Long> byType = new LinkedHashMap<>();
     for (FacetBucket bucket :
         bucketQuery(
             connection,
-            """
-            MATCH (w:Work)
-            WHERE $nature = 'ALL' OR w.nature = $nature
-            RETURN w.kind AS label, count(*) AS cnt
-            ORDER BY label ASC
-            LIMIT $limit
-            """,
-            nature,
+            unfiltered
+                ? """
+                  MATCH (w:Work)
+                  RETURN w.kind AS label, count(*) AS cnt
+                  ORDER BY label ASC
+                  LIMIT $limit
+                  """
+                : """
+                  MATCH (w:Work)
+                  WHERE w.nature = $nature
+                  RETURN w.kind AS label, count(*) AS cnt
+                  ORDER BY label ASC
+                  LIMIT $limit
+                  """,
+            unfiltered ? null : nature,
             10)) {
       byType.put(bucket.value(), bucket.count());
     }
     List<YearBucket> byYear =
-        KuzuSnapshotBuilder.hasSearchYears(connection)
-            ? yearQuery(connection, nature, 50)
-            : List.of();
+        caps.searchYears() ? yearQuery(connection, unfiltered ? null : nature, 50) : List.of();
     return new Overview(
         generation,
         revision,
@@ -138,6 +209,20 @@ final class KuzuAnalyticsQuery {
         citations,
         byType,
         byYear);
+  }
+
+  private static long scalarCountUnfiltered(Connection connection, String cypher) {
+    try (var result = connection.query(cypher)) {
+      KuzuCypher.check(result);
+      if (!result.hasNext()) {
+        return 0L;
+      }
+      try (var row = result.getNext();
+          var val = row.getValue(0)) {
+        Number num = val.getValue();
+        return num.longValue();
+      }
+    }
   }
 
   private static long scalarCount(Connection connection, String cypher, String nature) {
@@ -157,11 +242,14 @@ final class KuzuAnalyticsQuery {
   }
 
   private static List<FacetBucket> bucketQuery(
-      Connection connection, String cypher, String nature, int limit) {
-    try (var scope = new Value(nature);
-        var cap = new Value((long) limit);
+      Connection connection, String cypher, String natureFilter, int limit) {
+    try (var cap = new Value((long) limit);
+        var scope = natureFilter == null ? null : new Value(natureFilter);
         var statement = connection.prepare(cypher);
-        var result = connection.execute(statement, Map.of("nature", scope, "limit", cap))) {
+        var result =
+            connection.execute(
+                statement,
+                scope == null ? Map.of("limit", cap) : Map.of("nature", scope, "limit", cap))) {
       KuzuCypher.check(result);
       List<FacetBucket> rows = new ArrayList<>();
       while (result.hasNext()) {
@@ -176,19 +264,30 @@ final class KuzuAnalyticsQuery {
     }
   }
 
-  private static List<YearBucket> yearQuery(Connection connection, String nature, int limit) {
-    try (var scope = new Value(nature);
-        var cap = new Value((long) limit);
-        var statement =
-            connection.prepare(
-                """
-                MATCH (w:Work)
-                WHERE ($nature = 'ALL' OR w.nature = $nature) AND w.publication_year IS NOT NULL
-                RETURN w.publication_year AS yr, count(*) AS cnt
-                ORDER BY yr DESC
-                LIMIT $limit
-                """);
-        var result = connection.execute(statement, Map.of("nature", scope, "limit", cap))) {
+  private static List<YearBucket> yearQuery(Connection connection, String natureFilter, int limit) {
+    String cypher =
+        natureFilter == null
+            ? """
+              MATCH (w:Work)
+              WHERE w.publication_year IS NOT NULL
+              RETURN w.publication_year AS yr, count(*) AS cnt
+              ORDER BY yr DESC
+              LIMIT $limit
+              """
+            : """
+              MATCH (w:Work)
+              WHERE w.nature = $nature AND w.publication_year IS NOT NULL
+              RETURN w.publication_year AS yr, count(*) AS cnt
+              ORDER BY yr DESC
+              LIMIT $limit
+              """;
+    try (var cap = new Value((long) limit);
+        var scope = natureFilter == null ? null : new Value(natureFilter);
+        var statement = connection.prepare(cypher);
+        var result =
+            connection.execute(
+                statement,
+                scope == null ? Map.of("limit", cap) : Map.of("nature", scope, "limit", cap))) {
       KuzuCypher.check(result);
       List<YearBucket> rows = new ArrayList<>();
       while (result.hasNext()) {

@@ -290,6 +290,127 @@ class KuzuExtensionsTest {
     }
   }
 
+  @Test
+  void allRealFastPathsMatchExactResultsForOverviewCitationsLookupShortestPathAndVectors()
+      throws IOException {
+    Path root = temporary.resolve("snapshots-allreal");
+    Path dir = Files.createDirectory(temporary.resolve("export-allreal"));
+    try (var db = new Database();
+        var conn = new Connection(db)) {
+      writeShard(
+          conn,
+          dir,
+          "works",
+          """
+          UNWIND [
+            {id:'w1', title:'Graph neural networks', abs:'A', kind:'PAPER', nature:'REAL', topics:['t1'], orgs:['O1'], yr:2023, url:CAST(NULL AS STRING)},
+            {id:'w2', title:'Graph citation learning', abs:'B', kind:'PAPER', nature:'REAL', topics:['t1'], orgs:['O1'], yr:2024, url:CAST(NULL AS STRING)},
+            {id:'w3', title:'Graph foundations', abs:'C', kind:'PAPER', nature:'REAL', topics:['t2'], orgs:['O2'], yr:2021, url:CAST(NULL AS STRING)}
+          ] AS w
+          RETURN w.id AS id, w.title AS title, w.abs AS abstract_text, w.kind AS kind, w.nature AS nature,
+                 w.topics AS topic_ids, w.orgs AS organizations, CAST(w.yr AS INT32) AS publication_year,
+                 w.url AS full_text_url_compact
+          """);
+      writeShard(conn, dir, "scholars", "UNWIND ['s1','s2','s3'] AS id RETURN id");
+      writeShard(
+          conn,
+          dir,
+          "authorships",
+          """
+          UNWIND [{f:'s1',t:'w1'},{f:'s2',t:'w1'},{f:'s2',t:'w2'},{f:'s3',t:'w2'}] AS a
+          RETURN a.f AS from_id, a.t AS to_id
+          """);
+      writeShard(
+          conn,
+          dir,
+          "citations",
+          """
+          UNWIND [{f:'w2',t:'w1'},{f:'w1',t:'w3'}] AS c
+          RETURN c.f AS from_id, c.t AS to_id
+          """);
+      writeShard(
+          conn,
+          dir,
+          "embeddings",
+          """
+          UNWIND [
+            {id:'w1', emb:CAST([1.0, 0.0, 0.0] AS FLOAT[3])},
+            {id:'w2', emb:CAST([0.0, 1.0, 0.0] AS FLOAT[3])}
+          ] AS e
+          RETURN e.id AS id, e.emb AS embedding
+          """);
+    }
+    Files.writeString(
+        dir.resolve("manifest.properties"),
+        """
+        generation=realonly
+        revision=5
+        works=3
+        scholars=3
+        authorships=4
+        citations=2
+        scope_columns=true
+        year_column=true
+        full_text_column=true
+        embedding_model=m1
+        embedding_dimension=3
+        embeddings=2
+        """);
+    String snapId = KuzuSnapshotBuilder.build(root, dir, BUFFER);
+    KuzuSnapshotBuilder.publish(root, snapId, BUFFER);
+
+    try (var snapshots = new KuzuSnapshots(root, BUFFER, 2000, 2, false, 2, 500L)) {
+      snapshots.refresh();
+      snapshots.readSession(
+          "realonly",
+          5,
+          session -> {
+            assertThat(session.capabilities().allReal()).isTrue();
+            assertThat(session.readOnly()).isTrue();
+
+            var ov =
+                KuzuAnalyticsQuery.overview(
+                    session.connection(), "realonly", 5, "REAL", session.capabilities(), true);
+            assertThat(ov.totalAchievements()).isEqualTo(3L);
+            assertThat(ov.distinctScholars()).isEqualTo(3L);
+            assertThat(ov.qualifiedAuthorships()).isEqualTo(4L);
+            assertThat(ov.inSiteCitations()).isEqualTo(2L);
+
+            var cit =
+                KuzuCitationIndex.query(
+                    session.connection(),
+                    5,
+                    new KuzuCitationIndex.Request(
+                        "w2", KuzuCitationIndex.Direction.OUTGOING, 2, 10, "REAL"),
+                    true,
+                    true);
+            assertThat(cit.nodes())
+                .extracting(KuzuCitationIndex.Node::id)
+                .containsExactly("w2", "w1", "w3");
+
+            var detail =
+                KuzuWorkLookup.find(session.connection(), "w1", "REAL", 5, session.capabilities());
+            assertThat(detail.inSiteCitedCount()).isEqualTo(1L);
+            assertThat(detail.inSiteReferenceCount()).isEqualTo(1L);
+
+            var path =
+                KuzuNativeShortestPath.tryFind(
+                    session.connection(), "s1", "s3", GraphFilterCriteria.realOnly(), true);
+            assertThat(path).isPresent();
+            assertThat(path.get().path()).containsExactly("s1", "s2", "s3");
+
+            var vec =
+                KuzuVectorIndex.search(
+                    session.connection(),
+                    5,
+                    new KuzuVectorIndex.Request("m1", List.of(1f, 0f, 0f), "REAL", 2),
+                    true);
+            assertThat(vec).extracting(KuzuVectorIndex.Hit::id).containsExactly("w1", "w2");
+            return null;
+          });
+    }
+  }
+
   private Path buildFullExport(String generation, long revision) throws IOException {
     Path dir = Files.createDirectory(temporary.resolve("export-" + generation));
     String compactUrl = KuzuUrlCodec.encodeCompact("https://arxiv.org/pdf/2301.00001.pdf");

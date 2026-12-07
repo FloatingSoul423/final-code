@@ -48,3 +48,29 @@ CN_TEST_RAMP=30s CN_TEST_DURATION=2m k6 run tests/perf/load-kuzu.js
 ```
 
 也可给 `ops/verify/kuzu-isolated-smoke.py` 传入 `--k6-bin`，随隔离合成样本验证 2 VU 混合请求。
+
+## 亿级快照离线直测（`KuzuSnapshotBuilder bench` / `bench-lucene` / `bench-scale`）
+
+在离线高配机或目标云机挂载 1 亿实库快照目录后，可用 `query-service` 打包产物直接运行冷/热双轮、100 并发混合压测与千级/万级虚拟线程分层压测（严格限制 JVM 堆与 Kùzu 缓冲池，如 64 GiB 主机按 `-Xmx4g` + `24576 MiB` 为 OS 与其他服务保留充足冗余）：
+
+```bash
+# Kùzu 全链路（BM25 / 详情 / 1-2 跳引用 / 最短路径 / HNSW / 概览 / 10 并发隔离）
+java -Xms512m -Xmx4g -cp query-service-0.2.0.jar \
+  -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  org.springframework.boot.loader.launch.PropertiesLauncher \
+  bench /path/to/data_100m_kuzu 24576 8
+
+# 伴生嵌入式 Lucene 10 冷/热基准 + 100 并发混合压测（25 组多样化未缓存查询 + 详情点查）
+java -Xms512m -Xmx4g --add-modules jdk.incubator.vector -cp query-service-0.2.0.jar \
+  -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  org.springframework.boot.loader.launch.PropertiesLauncher \
+  bench-lucene /path/to/data_100m_kuzu 24576 8
+
+# 1,000 VU 与 10,000 VU 虚拟线程分层压测（原始 0% 缓存极限 / 真实 Zipf+L1+Singleflight / 冷缓存洪峰，同步输出 E2E 与 SVC）
+java -Xms512m -Xmx4g --add-modules jdk.incubator.vector -cp query-service-0.2.0.jar \
+  -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
+  org.springframework.boot.loader.launch.PropertiesLauncher \
+  bench-scale /path/to/data_100m_kuzu 24576 8
+```
+
+完整 1 亿实库 10 VU 至 10,000 VU 实测记录见 [1 亿真实论文查询与高并发性能评测报告](../../docs/ops/kuzu-100m-benchmark-report.md)。所有报告必须按 [AGENTS.md](../../AGENTS.md) §3.1 分别标明：硬件规格、存储介质（NFS / ESSD / 本地 NVMe）、数据性质（`REAL` / `SIMULATED` / `MIXED`）、缓冲池与堆上限、实测进程 `VmHWM` 峰值内存、冷热轮次、并发数、缓存穿透口径及 P50/P95/P99/错误率。

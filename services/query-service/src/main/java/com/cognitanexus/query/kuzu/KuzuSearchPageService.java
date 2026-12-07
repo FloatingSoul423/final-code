@@ -51,11 +51,24 @@ class KuzuSearchPageService {
     if (cursor != null && !version.equals(cursor.queryVersion())) {
       throw BusinessException.versionConflict("索引版本或检索条件已经改变，请从第一页重新检索");
     }
-    List<Hit> found = cache.search(barrier, snapshot, query, cursor);
+    KuzuSnapshots.SearchHits outcome = cache.searchWithMode(barrier, snapshot, query, cursor);
+    List<Hit> found = outcome.hits();
     boolean more = found.size() > query.limit();
     List<Hit> items = more ? List.copyOf(found.subList(0, query.limit())) : found;
+    Integer lastDocId =
+        more && outcome.docIds() != null && outcome.docIds().size() >= items.size()
+            ? outcome.docIds().get(items.size() - 1)
+            : null;
     String next =
-        more ? encode(new Cursor(version, items.getLast().score(), items.getLast().id())) : null;
+        more
+            ? encode(
+                new Cursor(
+                    version,
+                    items.getLast().score(),
+                    items.getLast().id(),
+                    outcome.conjunctive(),
+                    lastDocId))
+            : null;
     return new Page(generation, revision, query.nature(), RULE_VERSION, version, items, next);
   }
 
@@ -89,7 +102,16 @@ class KuzuSearchPageService {
     }
   }
 
-  record Cursor(String queryVersion, double score, String workId) {}
+  record Cursor(
+      String queryVersion, double score, String workId, Boolean conjunctive, Integer luceneDocId) {
+    Cursor(String queryVersion, double score, String workId) {
+      this(queryVersion, score, workId, null, null);
+    }
+
+    Cursor(String queryVersion, double score, String workId, Boolean conjunctive) {
+      this(queryVersion, score, workId, conjunctive, null);
+    }
+  }
 
   record Page(
       String generation,
