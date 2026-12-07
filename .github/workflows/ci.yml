@@ -624,6 +624,21 @@ jobs:
     name: Kuzu & Ops Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cn_kuzu_smoke
+          POSTGRES_USER: cn_smoke
+          POSTGRES_PASSWORD: cn_kuzu_ci_fixture
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U cn_smoke -d cn_kuzu_smoke"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -651,15 +666,8 @@ jobs:
             ops/verify/kuzu-isolated-smoke.py \
             ops/verify/parquet-intake-smoke.py
 
-      - name: 准备隔离 Python 依赖与 PostgreSQL 16 二进制
-        run: |
-          set -euo pipefail
-          python3 -m pip install --quiet pyarrow "psycopg[binary]"
-          if [ ! -x /usr/lib/postgresql/16/bin/pg_ctl ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-16
-            sudo systemctl stop postgresql || true
-          fi
+      - name: 安装隔离烟测的 Python 依赖
+        run: python3 -m pip install --quiet pyarrow "psycopg[binary]"
 
       - name: 打包 query-service 并运行 Kùzu / S3 / SMTP / AI 专项测试
         run: |
@@ -672,6 +680,9 @@ jobs:
             package 2>&1 | tee /tmp/kuzu-smoke-build.log | tail -40
 
       - name: 运行 Kùzu 隔离端到端烟测（PG16 导出 + BM25 + 年份 + HNSW + Bloom + 撤权 + 指标）
+        env:
+          CN_KUZU_SMOKE_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          CN_KUZU_SMOKE_PG_PASSWORD: cn_kuzu_ci_fixture
         run: |
           set -euo pipefail
           JAR=$(find services/query-service/target -maxdepth 1 -name 'query-service-*.jar' \
@@ -681,7 +692,7 @@ jobs:
             "$JAR" \
             ops/local/export-kuzu-projection.py \
             /tmp/cn-kuzu-ci-scratch \
-            --pg-bin /usr/lib/postgresql/16/bin
+            --pg-service-port "$CN_KUZU_SMOKE_PG_PORT"
 
       - name: 上传诊断日志
         if: failure()
