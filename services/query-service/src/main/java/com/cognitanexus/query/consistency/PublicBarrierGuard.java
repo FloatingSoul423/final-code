@@ -21,10 +21,7 @@ import org.springframework.stereotype.Component;
  *   <li>core 不可达时校验<b>失败</b>，查询不假装已经核实公开资格。
  * </ol>
  *
- * <p>为什么不做本地缓存来省掉这次调用：架构明确把「每次公开请求读取权威值」写成要求，并把这个
- * 保守的全局屏障列为本期明确的安全取舍（更新期间短暂不可用）。加一层哪怕几百毫秒的缓存，都会让
- * 「撤销后新发起的请求必须拒绝旧版本」这条线性化要求失效——撤销刚提交、读到的却还是缓存里的
- * 旧水位，于是已撤下的成果继续对外可见。要换性能必须另写设计，不能在实现里悄悄加缓存。
+ * <p>每个请求的权威读取必须在该请求到达后发出。只合并待发请求，所有请求各自检查本地投影水位。
  */
 @Component
 public class PublicBarrierGuard {
@@ -32,14 +29,17 @@ public class PublicBarrierGuard {
   private final CoreInternalClient core;
   private final InboxStore inbox;
   private final String consumerId;
+  private final PublicBarrierBatcher batcher;
 
   public PublicBarrierGuard(
       CoreInternalClient core,
       InboxStore inbox,
-      com.cognitanexus.query.projection.application.ProjectionProperties properties) {
+      com.cognitanexus.query.projection.application.ProjectionProperties properties,
+      PublicBarrierBatcher batcher) {
     this.core = core;
     this.inbox = inbox;
     this.consumerId = properties.consumerId();
+    this.batcher = batcher;
   }
 
   /**
@@ -52,7 +52,7 @@ public class PublicBarrierGuard {
     ConsumerProgress progress = inbox.readProgress(consumerId);
     CoreInternalClient.PublicBarrier barrier;
     try {
-      barrier = core.readBarrier();
+      barrier = batcher.read();
     } catch (BusinessException ex) {
       // core 不可用时绝不假定「没有收紧」，否则一次依赖故障就变成一次内容泄露窗口。
       throw new BusinessException(

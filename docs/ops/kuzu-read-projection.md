@@ -97,6 +97,13 @@ java -Dloader.main=com.cognitanexus.query.kuzu.KuzuSnapshotBuilder \
 - 使用 `CN_QUERY_GRAPH_QUERY_MODE=KUZU_SHADOW_COMPARE` 对照公开合作网络。比对同一修订的筛选、强度、路径及每跳共同论文。验收使用 `KUZU_STRICT`，受控切换使用 `KUZU_WITH_PG_FALLBACK`，回退使用 `POSTGRES_ONLY`。
 - Compose 将 `kuzu-data` 挂载到 Query 的 `/app/kuzu`。快照构建和复制应能让 Query 容器 UID 1001 读取，增量模式还需对活动快照具备写权限。
 
+## 公开水位校验
+
+- PostgreSQL 从同一行、同一语句读取目录修订和要求的公开修订。Core 默认每次都读 PostgreSQL，适用于多 Core 共库或其他进程会写入水位的环境。
+- 仅在确认所有水位写入都由同一个 Core 进程的 Outbox 事务完成时，可设置 `CN_PUBLIC_BARRIER_SINGLE_WRITER=true`。稳态命中内存快照，无需查库。写事务在修改水位前清除快照，事务完成后首次读取从 PostgreSQL 重新填充。导入、恢复或滚动期间可能出现额外写进程，应保持该开关关闭。
+- Query 默认只合并尚未发出的水位读取。批次发出后到达的请求加入下一批，各请求仍单独比对自己的投影版本。权威不可确认、投影落后或等待超时时，公开查询按现有规则返回 503。`CN_PUBLIC_BARRIER_BATCHING_ENABLED=false` 可恢复逐请求校验。
+- Query 复用现有 HTTP 客户端及其长连接。Core 和 Query 的 JDBC 池可通过各自的 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE` 与 `SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE` 调整，默认值沿用原配置。
+
 ## 带游标的 BM25 检索
 
 启用 `CN_KUZU_PUBLIC_SEARCH_ENABLED=true` 后，公开客户端可调用 `GET /api/v1/public/search/indexed-achievements`。请求必填 `q`，可选 `dataNature`、`type`、`topic`、`organization`、`yearFrom`、`yearTo`、`limit` 和 `cursor`。年份含端点，指定范围时排除未知年份。使用第一页的 `nextCursor` 时保持其余参数一致。游标绑定活动快照、发布修订和筛选条件，变化时返回 409；源公开资格水位未达到时返回 503。每条结果含成果 ID、题名、类型、数据性质和分数。分数相同时按成果 ID 排序。

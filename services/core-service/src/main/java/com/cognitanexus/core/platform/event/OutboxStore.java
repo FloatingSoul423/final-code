@@ -28,6 +28,11 @@ public interface OutboxStore {
   /** 读取权威公开水位。query 公开请求据此判断是否需要返回 503 VIEW_UPDATING。 */
   long requiredPublicRevision();
 
+  /** 从同一个已提交版本读取两个水位，供公开屏障接口使用。 */
+  PublicBarrier readPublicBarrier();
+
+  record PublicBarrier(long catalogRevision, long requiredPublicRevision) {}
+
   /** 收紧公开可见性：把权威公开水位推进到当前修订值。 */
   long tightenPublicVisibility();
 

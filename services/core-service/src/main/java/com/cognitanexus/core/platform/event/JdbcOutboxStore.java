@@ -19,16 +19,19 @@ public class JdbcOutboxStore implements OutboxStore {
 
   private final OutboxMapper outboxMapper;
   private final CatalogRevisionMapper revisionMapper;
+  private final CommittedPublicBarrier publicBarrier;
   private final JsonCodec json;
   private final OutboxProperties properties;
 
   public JdbcOutboxStore(
       OutboxMapper outboxMapper,
       CatalogRevisionMapper revisionMapper,
+      CommittedPublicBarrier publicBarrier,
       JsonCodec json,
       OutboxProperties properties) {
     this.outboxMapper = outboxMapper;
     this.revisionMapper = revisionMapper;
+    this.publicBarrier = publicBarrier;
     this.json = json;
     this.properties = properties;
   }
@@ -36,6 +39,7 @@ public class JdbcOutboxStore implements OutboxStore {
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public long append(OutboxEvent.Builder builder) {
+    publicBarrier.beforeRevisionWrite();
     long revision = revisionMapper.bumpRevision();
     String eventId = Identifiers.event();
     String outboxId = Identifiers.next("obx");
@@ -69,8 +73,14 @@ public class JdbcOutboxStore implements OutboxStore {
   }
 
   @Override
+  public PublicBarrier readPublicBarrier() {
+    return publicBarrier.read();
+  }
+
+  @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public long tightenPublicVisibility() {
+    publicBarrier.beforeRevisionWrite();
     return revisionMapper.tightenPublicVisibility();
   }
 
