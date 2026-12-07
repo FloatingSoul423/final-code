@@ -27,13 +27,17 @@ import { useCitationBatch } from '@/composables/useCitationBatch'
 import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 import Pager from '@/components/Pager.vue'
-import SearchSuggest from '@/components/SearchSuggest.vue'
+import { defineAsyncComponent } from 'vue'
+import CnIcon from '@/components/CnIcon.vue'
+import SearchComposer from '@/components/SearchComposer.vue'
 
 type Scope = 'achievements' | 'scholars'
 
 const route = useRoute()
 const router = useRouter()
 const scope = useScopeStore()
+const IndexedExploreView = defineAsyncComponent(() => import('./IndexedExploreView.vue'))
+const indexed = computed(() => route.query.mode === 'indexed')
 
 const facets = useAsync<Facets>(() => queryApi.facets(scope.nature, 50))
 const options = useAsync<SearchOptions>(() => queryApi.options())
@@ -49,9 +53,7 @@ const sort = ref(text(route.query.sort) || 'relevance')
 const page = ref(positiveInt(route.query.page))
 
 /** 折叠筛选条件：默认收起，让结果尽可能早地出现在首屏。 */
-const filtersOpen = ref(
-  Boolean(route.query.yearFrom || route.query.yearTo || route.query.organization || route.query.topic),
-)
+const filtersOpen = ref(Boolean(route.query.type || route.query.organization || route.query.topic))
 
 /** 第一页拿到的版本号，后续翻页沿用；条件变化时必须清空，否则会被误判为过期。 */
 const pinnedVersion = ref<string | null>(null)
@@ -273,6 +275,7 @@ async function search(resetVersion = false) {
 }
 
 function applyFilters() {
+  if (searchScope.value === 'achievements' && yearRangeInvalid.value) return
   page.value = 1
   versionNotice.value = ''
   syncUrl().then(() => search(true))
@@ -293,18 +296,31 @@ function onPickSuggestion(payload: { kind: 'achievement' | 'scholar'; id: string
 }
 
 function changePage(target: number) {
+  applyRoute()
   page.value = target
   versionNotice.value = ''
   syncUrl().then(() => search(false))
 }
 
-function switchScope(next: Scope) {
-  if (searchScope.value === next) return
-  searchScope.value = next
-  page.value = 1
-  versionNotice.value = ''
-  error.value = ''
-  syncUrl().then(() => search(true))
+const composerMode = computed<'achievements' | 'scholars' | 'indexed'>({
+  get: () => searchScope.value,
+  set: (next) => {
+    if (next === 'indexed' || searchScope.value === next) return
+    searchScope.value = next
+    applyFilters()
+  },
+})
+
+function modeLink(nextIndexed: boolean) {
+  return {
+    name: 'search',
+    query: {
+      q: (indexed.value ? text(route.query.q) : keyword.value).trim() || undefined,
+      yearFrom: (indexed.value ? text(route.query.yearFrom) : yearFrom.value) || undefined,
+      yearTo: (indexed.value ? text(route.query.yearTo) : yearTo.value) || undefined,
+      mode: nextIndexed ? 'indexed' : undefined,
+    },
+  }
 }
 
 function resetFilters() {
@@ -374,23 +390,35 @@ function onBatchFormatChange(event: Event) {
   bulk.setFormat(target.value)
 }
 
-onMounted(() => {
+function loadStandard() {
   facets.run()
   options.run()
   search(true)
+}
+
+onMounted(() => {
+  if (!indexed.value) loadStandard()
 })
 
 // 路由变化才驱动检索：用户点前进／后退、粘贴分享链接、或从导航栏进入带条件的检索页，
 // 都以地址栏为准。自己写入的地址由 selfNavigated 识别，避免同一次操作发两次请求。
 watch(
   () => route.fullPath,
-  (fullPath) => {
-    if (!fullPath.startsWith('/search')) return
-    if (fullPath === selfNavigated) return
+  (fullPath, previousPath) => {
+    if (route.name !== 'search') return
+    if (indexed.value) {
+      requestSeq += 1
+      return
+    }
+    if (fullPath === selfNavigated) {
+      selfNavigated = ''
+      return
+    }
     applyRoute()
-    pinnedVersion.value = null
+    filtersOpen.value ||= Boolean(route.query.type || route.query.organization || route.query.topic)
     versionNotice.value = ''
-    search(true)
+    if (router.resolve(previousPath).query.mode === 'indexed') loadStandard()
+    else search(true)
   },
 )
 
@@ -398,6 +426,7 @@ watch(
 watch(
   () => scope.nature,
   () => {
+    if (indexed.value) return
     facets.run()
     applyFilters()
   },
@@ -406,144 +435,113 @@ watch(
 
 <template>
   <div>
-    <div class="section-head" style="margin-top: 0">
-      <h2 style="font-size: 19px">检索</h2>
-      <span class="small dim">
-        当前口径 <span class="mono">{{ scope.nature }}</span> · 默认只含真实公开元数据
-      </span>
-    </div>
+    <header class="cn-public-head">
+      <h1>成果检索</h1>
+      <nav class="cn-search-modes" aria-label="成果检索模式">
+        <RouterLink
+          class="cn-pill"
+          :class="{ active: !indexed }"
+          :aria-current="!indexed ? 'page' : undefined"
+          :to="indexed ? modeLink(false) : route.fullPath"
+        ><CnIcon name="search" :size="15" />标准筛选与批量导出</RouterLink>
+        <RouterLink
+          class="cn-pill"
+          :class="{ active: indexed }"
+          :aria-current="indexed ? 'page' : undefined"
+          :to="indexed ? route.fullPath : modeLink(true)"
+        ><CnIcon name="spark" :size="15" />Kùzu 极速全文与语义</RouterLink>
+      </nav>
+    </header>
 
-    <div class="panel">
-      <div class="panel-body">
-        <div class="btn-row" style="margin-bottom: 12px">
-          <button
-            class="btn"
-            :class="{ primary: searchScope === 'achievements' }"
-            type="button"
-            @click="switchScope('achievements')"
-          >
-            成果
-          </button>
-          <button
-            class="btn"
-            :class="{ primary: searchScope === 'scholars' }"
-            type="button"
-            @click="switchScope('scholars')"
-          >
-            学者
-          </button>
-          <span class="tiny faint" style="align-self: center">
-            {{
-              searchScope === 'achievements'
-                ? '按题名、作者、摘要、载体或 DOI 查找成果'
-                : '按姓名查找学者；同名者请进档案按机构核对，系统不替你做身份合并'
-            }}
-          </span>
-        </div>
-
-        <form class="btn-row" @submit.prevent="applyFilters">
-          <SearchSuggest
-            v-model="keyword"
-            hide-button
-            :data-nature="scope.nature"
-            :placeholder="
-              searchScope === 'achievements' ? '题名、作者、摘要、载体或 DOI' : '学者姓名'
-            "
-            style="flex: 1; min-width: 260px"
-            aria-label="检索关键词"
-            @submit="applyFilters()"
-            @pick="onPickSuggestion"
-          />
-          <select
-            v-if="searchScope === 'achievements'"
-            v-model="sort"
-            style="width: auto; height: 34px"
-            aria-label="排序方式"
-          >
-            <option v-for="item in options.data.value?.sorts ?? ['relevance']" :key="item" :value="item">
-              {{ sortLabel(item) }}
-            </option>
-          </select>
-          <button class="btn primary" type="submit" :disabled="loading || yearRangeInvalid">检索</button>
-          <button
-            v-if="searchScope === 'achievements'"
-            class="btn"
-            type="button"
-            @click="filtersOpen = !filtersOpen"
-          >
-            {{ filtersOpen ? '收起筛选' : '筛选条件' }}
-          </button>
-          <button class="btn" type="button" :disabled="loading" @click="resetFilters">重置</button>
-        </form>
-
-        <div v-if="activeFilters.length" class="tiny dim" style="margin-top: 9px">
-          已应用：{{ activeFilters.join('；') }}
-        </div>
-
-        <div
-          v-if="filtersOpen && searchScope === 'achievements'"
-          style="margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule)"
+    <IndexedExploreView v-if="indexed" />
+    <template v-else>
+      <div class="cn-public-filters">
+        <SearchComposer
+          v-model="keyword"
+          v-model:mode="composerMode"
+          v-model:year-from="yearFrom"
+          v-model:year-to="yearTo"
+          :modes="['achievements', 'scholars']"
+          :data-nature="scope.nature"
+          :disabled="loading"
+          @submit="applyFilters"
+          @pick="onPickSuggestion"
         >
-          <div class="grid cols-3">
-            <div class="field">
-              <label for="tp">成果类型</label>
-              <select id="tp" v-model="type">
-                <option value="">不限</option>
-                <option v-for="item in TYPES" :key="item" :value="item">{{ typeLabel(item) }}</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="yf">起始年份</label>
-              <input id="yf" v-model="yearFrom" type="number" placeholder="如 2015" />
-            </div>
-            <div class="field">
-              <label for="yt">截止年份</label>
-              <input id="yt" v-model="yearTo" type="number" placeholder="如 2025" />
-            </div>
-            <div class="field">
-              <label for="org">机构（成果发生时）</label>
-              <select id="org" v-model="organization">
-                <option value="">不限</option>
-                <option
-                  v-for="item in facets.data.value?.organizations ?? []"
-                  :key="item.name"
-                  :value="item.name"
-                >
-                  {{ item.name }}（{{ item.achievement_count }}）
-                </option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="topic">领域</label>
-              <select id="topic" v-model="topic">
-                <option value="">不限</option>
-                <option
-                  v-for="item in facets.data.value?.topics ?? []"
-                  :key="item.topicId"
-                  :value="item.topicId"
-                >
-                  {{ item.canonicalName }}（{{ item.achievementCount }}）{{
-                    item.systemInferred ? ` · 其中推断 ${item.systemInferred}` : ''
-                  }}
-                </option>
-              </select>
-            </div>
+          <template #controls>
+            <select
+              v-if="searchScope === 'achievements'"
+              v-model="sort"
+              aria-label="排序方式"
+            >
+              <option v-for="item in options.data.value?.sorts ?? ['relevance']" :key="item" :value="item">
+                {{ sortLabel(item) }}
+              </option>
+            </select>
+            <button
+              v-if="searchScope === 'achievements'"
+              class="cn-pill"
+              type="button"
+              :aria-expanded="filtersOpen"
+              @click="filtersOpen = !filtersOpen"
+            >高级筛选</button>
+            <button class="cn-pill" type="button" :disabled="loading" @click="resetFilters">重置</button>
+          </template>
+        </SearchComposer>
+
+        <div class="cn-search-filter-details">
+          <div v-if="activeFilters.length" class="tiny dim cn-search-applied">
+            已应用：{{ activeFilters.join('；') }}
           </div>
 
-          <div v-if="yearRangeInvalid" class="notice warn tiny" style="margin: 0 0 12px">
-            起始年份晚于截止年份，这样查不出任何结果。请调整后再检索。
-          </div>
+          <div
+            v-if="filtersOpen && searchScope === 'achievements'"
+            class="panel cn-search-advanced"
+          >
+            <div class="grid cols-3">
+              <div class="field">
+                <label for="tp">成果类型</label>
+                <select id="tp" v-model="type">
+                  <option value="">不限</option>
+                  <option v-for="item in TYPES" :key="item" :value="item">{{ typeLabel(item) }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="org">机构（成果发生时）</label>
+                <select id="org" v-model="organization">
+                  <option value="">不限</option>
+                  <option
+                    v-for="item in facets.data.value?.organizations ?? []"
+                    :key="item.name"
+                    :value="item.name"
+                  >
+                    {{ item.name }}（{{ item.achievement_count }}）
+                  </option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="topic">领域</label>
+                <select id="topic" v-model="topic">
+                  <option value="">不限</option>
+                  <option
+                    v-for="item in facets.data.value?.topics ?? []"
+                    :key="item.topicId"
+                    :value="item.topicId"
+                  >
+                    {{ item.canonicalName }}（{{ item.achievementCount }}）{{
+                      item.systemInferred ? ` · 其中推断 ${item.systemInferred}` : ''
+                    }}
+                  </option>
+                </select>
+              </div>
+            </div>
 
-          <button class="btn primary" :disabled="loading || yearRangeInvalid" @click="applyFilters">
-            应用筛选
-          </button>
+            <button class="btn primary" :disabled="loading || yearRangeInvalid" @click="applyFilters">
+              应用筛选
+            </button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div v-if="yearRangeInvalid && searchScope === 'achievements'" class="strip warn">
-      年份区间反向：结果必然为空。
-    </div>
     <div v-if="versionNotice" class="notice info">{{ versionNotice }}</div>
 
     <AsyncBlock
@@ -818,5 +816,24 @@ watch(
         <p class="tiny faint">{{ scholarData.countingNote }}</p>
       </template>
     </AsyncBlock>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.cn-search-applied {
+  margin: 9px 0 0;
+}
+
+.cn-search-advanced {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  padding: 16px;
+  margin: 12px 0 0;
+}
+
+.cn-search-advanced > .grid {
+  width: 100%;
+}
+</style>

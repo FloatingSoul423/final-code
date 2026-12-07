@@ -8,6 +8,7 @@
  */
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import CnIcon from './CnIcon.vue'
 
 const props = defineProps<{
   items: { label: string; value: number; hint?: string; to?: string }[]
@@ -22,35 +23,67 @@ const ceiling = computed(() => {
 </script>
 
 <template>
-  <div v-if="items.length === 0" class="empty">{{ emptyText || '暂无可统计项。' }}</div>
-  <div v-else>
-    <div v-for="item in items" :key="item.label" style="margin-bottom: 9px">
-      <div style="display: flex; justify-content: space-between; gap: 10px; font-size: 13px">
-        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap" :title="item.label">
-          <RouterLink v-if="item.to" :to="item.to">{{ item.label }}</RouterLink>
-          <template v-else>{{ item.label }}</template>
-        </span>
-        <span class="mono nowrap" style="font-variant-numeric: tabular-nums">{{ item.value }}</span>
-      </div>
-      <div
-        style="
-          height: 6px;
-          border-radius: 3px;
-          background: var(--panel-alt);
-          border: 1px solid var(--border);
-          margin-top: 3px;
-        "
-      >
-        <div
-          :style="{
-            width: (Math.min(item.value, ceiling) / ceiling) * 100 + '%',
-            height: '100%',
-            borderRadius: '3px',
-            background: 'var(--accent)',
-          }"
-        ></div>
-      </div>
-      <div v-if="item.hint" class="tiny faint">{{ item.hint }}</div>
-    </div>
+  <div v-if="items.length === 0" class="empty cn-chart-empty">
+    <CnIcon name="activity" :size="21" />
+    <span>{{ emptyText || '暂无可统计项。' }}</span>
   </div>
+  <ul v-else class="cn-ranking">
+    <li v-for="item in items" :key="item.to ?? item.label">
+      <div class="cn-ranking-row">
+        <RouterLink v-if="item.to" :to="item.to">{{ item.label }}</RouterLink>
+        <span v-else>{{ item.label }}</span>
+        <span class="cn-ranking-value">{{ item.value.toLocaleString() }}</span>
+      </div>
+      <div class="cn-ranking-track" aria-hidden="true">
+        <span :style="{ width: (Math.min(item.value, ceiling) / ceiling) * 100 + '%' }"></span>
+      </div>
+      <div v-if="item.hint" class="tiny dim">{{ item.hint }}</div>
+    </li>
+  </ul>
 </template>
+
+<style scoped>
+.cn-chart-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.cn-ranking {
+  display: grid;
+  gap: 13px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cn-ranking-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cn-ranking-value {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.cn-ranking-track {
+  width: 100%;
+  height: 5px;
+  margin: 5px 0 3px;
+  border-radius: 5px;
+  background: var(--cn-hairline-soft);
+}
+
+.cn-ranking-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--cn-accent);
+  opacity: 0.76;
+}
+</style>

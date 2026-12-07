@@ -18,8 +18,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/indexed',
     name: 'indexed',
-    component: () => import('@/views/IndexedExploreView.vue'),
-    meta: { title: '500万索引库（Kùzu）' },
+    redirect: (to) => ({ name: 'search', query: { ...to.query, mode: 'indexed' }, hash: to.hash }),
   },
   {
     path: '/achievements/:id',

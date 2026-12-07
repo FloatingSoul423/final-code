@@ -17,6 +17,7 @@ import { ApiError, serviceUrl } from '@/api/http'
 import { useAsync } from '@/composables/useAsync'
 import { useSessionStore } from '@/stores/session'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import CnIcon from '@/components/CnIcon.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
 import ScholarProfileEditor from '@/components/ScholarProfileEditor.vue'
 import YearTrend from '@/components/YearTrend.vue'
@@ -352,7 +353,7 @@ onMounted(async () => {
       empty-text="该学者档案不存在或尚不可见。"
     >
       <template v-if="detail.data.value">
-        <div style="display: flex; gap: 16px; align-items: flex-start">
+        <section class="cn-scholar-card panel" aria-label="学者名片">
           <img
             v-if="avatarUrl"
             :src="avatarUrl"
@@ -361,9 +362,9 @@ onMounted(async () => {
           />
           <span v-else class="scholar-avatar placeholder" aria-hidden="true">{{ avatarInitial }}</span>
 
-          <div style="min-width: 0">
-            <h1 style="margin-bottom: 4px; font-size: 26px">{{ detail.data.value.displayName }}</h1>
-            <div class="result-meta" style="margin-bottom: 16px">
+          <div class="cn-scholar-identity">
+            <h1>{{ detail.data.value.displayName }}</h1>
+            <div class="result-meta cn-scholar-meta">
               <NatureBadge :nature="String(detail.data.value.dataNature)" />
               <span
                 class="badge"
@@ -371,10 +372,6 @@ onMounted(async () => {
               >
                 {{ displayClaimStatus(detail.data.value.claimedStatus) }}
               </span>
-              <span v-if="detail.data.value.organizationName">
-                {{ detail.data.value.organizationName }}
-              </span>
-              <span v-else class="faint">机构未知</span>
               <a
                 v-if="profile?.homepageUrl"
                 :href="profile.homepageUrl"
@@ -384,24 +381,29 @@ onMounted(async () => {
               >个人主页</a>
               <span class="tiny faint mono">标识 {{ id }}</span>
             </div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-body">
+            <div class="cn-scholar-organization">
+              <CnIcon name="building" />
+              <div>
+                <span class="tiny dim">档案机构</span>
+                <div>{{ detail.data.value.organizationName || '来源未提供' }}</div>
+              </div>
+            </div>
             <div class="btn-row">
-              <RouterLink class="btn small" :to="`/portal?scholarId=${encodeURIComponent(id)}`">
-                {{ String(detail.data.value.claimedStatus) === 'CLAIMED' ? '对这个门户提交认领申请' : '申请管理这个门户' }}
+              <RouterLink class="cn-btn-primary" :to="{ name: 'portal', query: { scholarId: id } }">
+                <CnIcon name="user" :size="15" />
+                {{ String(detail.data.value.claimedStatus) === 'CLAIMED' ? '提交认领申请' : '认领学者档案' }}
               </RouterLink>
-              <RouterLink class="btn small" :to="`/network?scholarId=${encodeURIComponent(id)}`">
-                查看合作网络
+              <RouterLink class="cn-btn-outline" :to="{ name: 'network', query: { scholarId: id } }">
+                <CnIcon name="network" :size="15" />合作网络
               </RouterLink>
               <button
-                class="btn small"
+                class="cn-btn-outline"
                 type="button"
+                :aria-pressed="favorite.favorited ?? false"
                 :disabled="favoriteBusy"
                 @click="toggleFavorite"
               >
+                <CnIcon name="star" :size="15" />
                 {{ favorite.favorited ? '取消收藏' : '收藏' }}
                 <span v-if="favorite.favoriteCount > 0" class="tiny faint">
                   · {{ favorite.favoriteCount }}
@@ -420,7 +422,7 @@ onMounted(async () => {
               </template>
             </p>
           </div>
-        </div>
+        </section>
 
         <div class="panel">
           <div class="panel-head"><h2>研究简介</h2></div>
@@ -435,18 +437,18 @@ onMounted(async () => {
 
         <div v-if="featuredItems.length || featured?.unavailableCount" class="panel">
           <div class="panel-head">
-            <h2>代表作置顶</h2>
+            <h2>代表作</h2>
             <span class="tiny faint">
-              由本人指定，不是平台推荐
+              由学者本人置顶
               <template v-if="featured?.unavailableCount">
                 · 另有 {{ featured.unavailableCount }} 条已不可公开被隐藏
               </template>
             </span>
           </div>
           <div class="panel-body">
-            <ol class="featured-list">
+            <ol class="featured-list cn-scholar-works">
               <li v-for="item in featuredItems" :key="item.id">
-                <RouterLink :to="`/achievements/${item.id}`">{{ item.title }}</RouterLink>
+                <RouterLink :to="{ name: 'achievement', params: { id: item.id } }">{{ item.title || item.id }}</RouterLink>
                 <span class="tiny faint">
                   <template v-if="item.publicationYear"> · {{ item.publicationYear }}</template>
                   <template v-if="item.typeLabel"> · {{ item.typeLabel }}</template>
@@ -699,5 +701,62 @@ onMounted(async () => {
   .citation-kpi {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+</style>
+
+<style scoped>
+.cn-scholar-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: clamp(14px, 3vw, 24px);
+  padding: clamp(18px, 4vw, 30px);
+}
+
+.cn-scholar-card .scholar-avatar {
+  width: clamp(48px, 9vw, 78px);
+  height: clamp(48px, 9vw, 78px);
+  border-radius: 18px;
+}
+
+.cn-scholar-identity h1 {
+  margin: 0 0 8px;
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.cn-scholar-meta {
+  margin-bottom: 13px;
+}
+
+.cn-scholar-organization {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-bottom: 15px;
+  color: var(--cn-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.cn-scholar-works {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cn-scholar-works li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--cn-hairline-soft);
+}
+
+.cn-scholar-works li:last-child {
+  border-bottom: 0;
+}
+
+.cn-scholar-works a {
+  display: block;
+  font-family: var(--serif);
+  font-size: 18px;
+  overflow-wrap: anywhere;
 }
 </style>

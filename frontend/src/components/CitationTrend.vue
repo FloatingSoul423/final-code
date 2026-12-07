@@ -89,10 +89,10 @@ const gridLines = computed(() => {
           :x2="WIDTH - PAD_R"
           :y1="line.y"
           :y2="line.y"
-          stroke="var(--border)"
+          stroke="var(--cn-hairline-soft)"
           stroke-width="1"
         />
-        <text :x="PAD_L - 6" :y="line.y + 4" text-anchor="end" font-size="10" fill="var(--text-faint)">
+        <text :x="PAD_L - 6" :y="line.y + 4" text-anchor="end" font-size="10" fill="var(--cn-ink-subtle)">
           {{ line.value }}
         </text>
       </g>
@@ -103,7 +103,7 @@ const gridLines = computed(() => {
           :y="HEIGHT - PAD_B - bar.height"
           :width="bar.width"
           :height="bar.height"
-          fill="var(--accent)"
+          fill="var(--cn-accent)"
           opacity="0.85"
           rx="1"
         >
@@ -115,7 +115,7 @@ const gridLines = computed(() => {
           :y="HEIGHT - PAD_B + 13"
           text-anchor="middle"
           font-size="9.5"
-          fill="var(--text-dim)"
+          fill="var(--cn-ink-muted)"
         >
           {{ bar.label }}
         </text>
@@ -126,13 +126,13 @@ const gridLines = computed(() => {
         :x2="WIDTH - PAD_R"
         :y1="HEIGHT - PAD_B"
         :y2="HEIGHT - PAD_B"
-        stroke="var(--border-strong)"
+        stroke="var(--cn-hairline)"
         stroke-width="1"
       />
     </svg>
 
-    <div class="legend" style="margin-top: 8px">
-      <span><span class="swatch" style="background: var(--accent)"></span>该年发表成果的当前累计引用量</span>
+    <div class="legend cn-chart-legend">
+      <span><span class="swatch" style="background: var(--cn-accent)"></span>该年发表成果的当前累计引用量</span>
       <span class="faint">鼠标移到柱上可看该年成果数与篇均</span>
     </div>
   </div>

@@ -119,7 +119,7 @@ const gaps = computed(() => {
           :x2="WIDTH - PAD_R"
           :y1="line.y"
           :y2="line.y"
-          stroke="var(--border)"
+          stroke="var(--cn-hairline-soft)"
           stroke-width="1"
         />
         <text
@@ -127,7 +127,7 @@ const gaps = computed(() => {
           :y="line.y + 4"
           text-anchor="end"
           font-size="10"
-          fill="var(--text-faint)"
+          fill="var(--cn-ink-subtle)"
         >
           {{ line.value }}
         </text>
@@ -139,7 +139,7 @@ const gaps = computed(() => {
           :y="HEIGHT - PAD_B - bar.height"
           :width="bar.width"
           :height="bar.height"
-          :fill="bar.unknown ? 'var(--demo)' : 'var(--accent)'"
+          :fill="bar.unknown ? 'var(--cn-simulated)' : 'var(--cn-accent)'"
           :opacity="bar.unknown ? 0.75 : 0.85"
           rx="1"
         >
@@ -151,7 +151,7 @@ const gaps = computed(() => {
           :y="HEIGHT - PAD_B + 13"
           text-anchor="middle"
           font-size="9.5"
-          :fill="bar.unknown ? 'var(--demo)' : 'var(--text-dim)'"
+          :fill="bar.unknown ? 'var(--cn-simulated)' : 'var(--cn-ink-muted)'"
         >
           {{ bar.label }}
         </text>
@@ -162,15 +162,15 @@ const gaps = computed(() => {
         :x2="WIDTH - PAD_R"
         :y1="HEIGHT - PAD_B"
         :y2="HEIGHT - PAD_B"
-        stroke="var(--border-strong)"
+        stroke="var(--cn-hairline)"
         stroke-width="1"
       />
     </svg>
 
-    <div class="legend" style="margin-top: 8px">
-      <span><span class="swatch" style="background: var(--accent)"></span>年份已知</span>
+    <div class="legend cn-chart-legend">
+      <span><span class="swatch" style="background: var(--cn-accent)"></span>年份已知</span>
       <span v-if="(unknownAmount ?? 0) > 0">
-        <span class="swatch" style="background: var(--demo)"></span>年份未知（单列）
+        <span class="swatch" style="background: var(--cn-simulated)"></span>年份未知（单列）
       </span>
       <span v-if="gaps > 0" class="faint">横轴存在 {{ gaps }} 处年份跳跃，柱位按实际年份排列而非等距连续</span>
     </div>
