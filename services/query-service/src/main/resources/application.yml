@@ -100,6 +100,7 @@ cn:
     service-token: ${CN_QUERY_SERVICE_TOKEN:cn_query_service_dev}
     connect-timeout: 2s
     request-timeout: 3s
+    barrier-batching-enabled: ${CN_PUBLIC_BARRIER_BATCHING_ENABLED:true}
   query:
     kuzu:
       enabled: ${CN_KUZU_ENABLED:false}

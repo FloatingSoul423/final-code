@@ -1,5 +1,6 @@
 package com.cognitanexus.core.platform.event;
 
+import com.cognitanexus.core.platform.event.OutboxStore.PublicBarrier;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
 
@@ -26,6 +27,14 @@ public interface CatalogRevisionMapper {
 
   @Select("SELECT required_public_revision FROM evt_revision_counter WHERE id = 1")
   long requiredPublicRevision();
+
+  @Select(
+      """
+      SELECT current_revision AS catalog_revision, required_public_revision
+      FROM evt_revision_counter
+      WHERE id = 1
+      """)
+  PublicBarrier readPublicBarrier();
 
   /**
    * 把权威公开水位推进到当前修订值。

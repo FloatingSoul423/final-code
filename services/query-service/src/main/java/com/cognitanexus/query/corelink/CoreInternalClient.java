@@ -74,8 +74,20 @@ public class CoreInternalClient {
   /** 读取权威公开水位。 */
   public PublicBarrier readBarrier() {
     Map<String, Object> data = requireData("/internal/v1/public-barrier", Map.of());
-    return new PublicBarrier(
-        asLong(data.get("catalogRevision")), asLong(data.get("requiredPublicRevision")));
+    return parsePublicBarrier(data);
+  }
+
+  static PublicBarrier parsePublicBarrier(Map<String, Object> data) {
+    try {
+      long catalog = Long.parseLong(String.valueOf(data.get("catalogRevision")).trim());
+      long required = Long.parseLong(String.valueOf(data.get("requiredPublicRevision")).trim());
+      if (required >= 0 && catalog >= required) {
+        return new PublicBarrier(catalog, required);
+      }
+    } catch (NumberFormatException ignored) {
+      // 缺失、溢出或非整数都不能作为已核实的公开水位。
+    }
+    throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, "core 返回的公开水位无效");
   }
 
   /** 分页读取公开投影导出。 */
