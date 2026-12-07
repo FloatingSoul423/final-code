@@ -33,6 +33,7 @@ import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -439,7 +440,7 @@ public class AdminCatalogService {
    * 切换 generation 时才暴露。因此三处统一走 {@link #publicProjectionView(Achievement)}，字段集
    * 只有一处定义。
    */
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Map<String, Object> exportPublic(int limit, int offset) {
     List<Map<String, Object>> items = new ArrayList<>();
     for (Achievement achievement : achievements.listPublicForExport(limit, offset)) {

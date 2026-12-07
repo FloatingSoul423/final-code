@@ -10,8 +10,18 @@ package com.cognitanexus.query.projection.application;
 class RebuildAborted extends RuntimeException {
 
   private static final long serialVersionUID = 1L;
+  private final boolean revisionChanged;
 
   RebuildAborted(String message) {
+    this(message, false);
+  }
+
+  RebuildAborted(String message, boolean revisionChanged) {
     super(message);
+    this.revisionChanged = revisionChanged;
+  }
+
+  boolean revisionChanged() {
+    return revisionChanged;
   }
 }
