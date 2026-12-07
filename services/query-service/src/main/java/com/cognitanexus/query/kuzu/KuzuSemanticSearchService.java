@@ -69,7 +69,7 @@ final class KuzuSemanticSearchService {
     String generation = barrier.activeGeneration();
     long revision = barrier.publishedRevision();
     KuzuVectorIndex.Metadata meta =
-        snapshots.read(
+        snapshots.readFast(
             generation, revision, connection -> KuzuVectorIndex.describe(connection).orElse(null));
     boolean snapshotReady = meta != null && meta.revision() == revision;
     boolean encoderConfigured = enabled && !baseUrl.isEmpty() && !model.isEmpty();
@@ -120,7 +120,7 @@ final class KuzuSemanticSearchService {
 
     // 先核实快照具备同版本 HNSW 索引，避免无谓调用外部编码服务。
     KuzuVectorIndex.Metadata meta =
-        snapshots.read(
+        snapshots.readFast(
             generation, revision, connection -> KuzuVectorIndex.describe(connection).orElse(null));
     if (meta == null || meta.revision() != revision) {
       throw new BusinessException(ErrorCode.VIEW_UPDATING, "当前版本的向量索引尚未发布");
@@ -133,10 +133,12 @@ final class KuzuSemanticSearchService {
     List<Float> vector = encode(query);
     var request = new KuzuVectorIndex.Request(model, vector, scope, limit);
     List<KuzuVectorIndex.Hit> hits =
-        snapshots.read(
+        snapshots.readSession(
             generation,
             revision,
-            connection -> KuzuVectorIndex.search(connection, revision, request));
+            session ->
+                KuzuVectorIndex.search(
+                    session.connection(), revision, request, session.capabilities().allReal()));
     return new Page(generation, revision, scope, model, query, hits);
   }
 

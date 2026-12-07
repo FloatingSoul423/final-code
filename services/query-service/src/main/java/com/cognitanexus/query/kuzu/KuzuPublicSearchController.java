@@ -81,10 +81,16 @@ class KuzuPublicSearchController {
     var barrier = guard.assertPubliclyServed();
     long revision = barrier.publishedRevision();
     var result =
-        snapshots.read(
+        snapshots.readSession(
             barrier.activeGeneration(),
             revision,
-            connection -> KuzuCitationIndex.query(connection, revision, request));
+            session ->
+                KuzuCitationIndex.query(
+                    session.connection(),
+                    revision,
+                    request,
+                    session.capabilities().allReal(),
+                    session.capabilities().citations()));
     return ApiResponse.ok(result, TraceIdHolder.current());
   }
 
@@ -103,12 +109,18 @@ class KuzuPublicSearchController {
       return ApiResponse.ok(cached, TraceIdHolder.current());
     }
     var result =
-        snapshots.read(
+        snapshots.readSession(
             generation,
             revision,
             snapshotId,
-            connection ->
-                KuzuAnalyticsQuery.facets(connection, generation, revision, nature, limit));
+            session ->
+                KuzuAnalyticsQuery.facets(
+                    session.connection(),
+                    generation,
+                    revision,
+                    nature,
+                    limit,
+                    session.capabilities()));
     if (facetsCache.size() >= MAX_ANALYTICS_CACHE_ENTRIES) {
       facetsCache.clear();
     }
@@ -130,11 +142,18 @@ class KuzuPublicSearchController {
       return ApiResponse.ok(cached, TraceIdHolder.current());
     }
     var result =
-        snapshots.read(
+        snapshots.readSession(
             generation,
             revision,
             snapshotId,
-            connection -> KuzuAnalyticsQuery.overview(connection, generation, revision, nature));
+            session ->
+                KuzuAnalyticsQuery.overview(
+                    session.connection(),
+                    generation,
+                    revision,
+                    nature,
+                    session.capabilities(),
+                    session.readOnly()));
     if (overviewCache.size() >= MAX_ANALYTICS_CACHE_ENTRIES) {
       overviewCache.clear();
     }
