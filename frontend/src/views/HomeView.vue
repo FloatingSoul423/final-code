@@ -369,21 +369,22 @@ watch(() => scope.nature, load)
 <style scoped>
 .cn-home-hero {
   display: grid;
-  gap: 14px;
-  width: min(100%, 680px);
+  gap: 16px;
+  width: min(100%, 704px);
   margin: 0 auto;
-  padding: clamp(56px, 7vw, 80px) 0;
+  padding: clamp(32px, 5vw, 64px) 0;
   text-align: center;
 }
 
 .cn-home-hero h1 {
   margin: 0;
-  font-size: clamp(30px, 5vw, 36px);
-  font-weight: 500;
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 600;
+  line-height: 1.25;
 }
 
 .cn-home-hero p {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--cn-ink-muted);
 }
 
@@ -391,18 +392,33 @@ watch(() => scope.nature, load)
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .cn-home-topics a {
+  border-radius: var(--radius-sm);
+  color: var(--cn-accent);
   text-decoration: none;
 }
 
+.cn-home-topics a:hover {
+  background: var(--cn-accent-tint);
+  border-color: var(--cn-accent);
+}
+
 .cn-home-metrics {
-  margin-bottom: 18px;
+  margin-bottom: 24px;
 }
 
 .cn-home-footnote {
   margin: 10px 0 0;
+}
+
+@media (min-width: 360px) and (max-width: 640px) {
+  .cn-home-metrics.grid,
+  .cn-loading-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
 }
 </style>

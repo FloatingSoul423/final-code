@@ -8,12 +8,17 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
  * 越权请求会拿到 ACCESS_DENIED，由页面如实展示。
  */
 const routes: RouteRecordRaw[] = [
-  { path: '/', name: 'home', component: () => import('@/views/HomeView.vue'), meta: { title: '总览' } },
+  {
+    path: '/',
+    name: 'home',
+    component: () => import('@/views/HomeView.vue'),
+    meta: { title: '总览', publicDiscovery: true },
+  },
   {
     path: '/search',
     name: 'search',
     component: () => import('@/views/SearchView.vue'),
-    meta: { title: '成果检索' },
+    meta: { title: '成果检索', publicDiscovery: true },
   },
   {
     path: '/indexed',
@@ -24,37 +29,37 @@ const routes: RouteRecordRaw[] = [
     path: '/achievements/:id',
     name: 'achievement',
     component: () => import('@/views/AchievementDetailView.vue'),
-    meta: { title: '成果详情' },
+    meta: { title: '成果详情', publicDiscovery: true },
   },
   {
     path: '/scholars/:id',
     name: 'scholar',
     component: () => import('@/views/ScholarDetailView.vue'),
-    meta: { title: '学者档案' },
+    meta: { title: '学者档案', publicDiscovery: true },
   },
   {
     path: '/topics/:id',
     name: 'topic',
     component: () => import('@/views/TopicInsightView.vue'),
-    meta: { title: '领域洞察' },
+    meta: { title: '领域洞察', publicDiscovery: true },
   },
   {
     path: '/hotspots',
     name: 'hotspots',
     component: () => import('@/views/HotspotView.vue'),
-    meta: { title: '关键词热点' },
+    meta: { title: '关键词热点', publicDiscovery: true },
   },
   {
     path: '/organizations',
     name: 'organizations',
     component: () => import('@/views/OrganizationView.vue'),
-    meta: { title: '机构' },
+    meta: { title: '机构', publicDiscovery: true },
   },
   {
     path: '/network',
     name: 'network',
     component: () => import('@/views/NetworkView.vue'),
-    meta: { title: '合作网络' },
+    meta: { title: '合作网络', publicDiscovery: true },
   },
   { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { title: '登录' } },
   {

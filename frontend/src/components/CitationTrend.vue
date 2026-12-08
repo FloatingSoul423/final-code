@@ -103,7 +103,7 @@ const gridLines = computed(() => {
           :y="HEIGHT - PAD_B - bar.height"
           :width="bar.width"
           :height="bar.height"
-          fill="var(--cn-accent)"
+          fill="var(--cn-primary)"
           opacity="0.85"
           rx="1"
         >
@@ -132,7 +132,7 @@ const gridLines = computed(() => {
     </svg>
 
     <div class="legend cn-chart-legend">
-      <span><span class="swatch" style="background: var(--cn-accent)"></span>该年发表成果的当前累计引用量</span>
+      <span><span class="swatch" style="background: var(--cn-primary)"></span>该年发表成果的当前累计引用量</span>
       <span class="faint">鼠标移到柱上可看该年成果数与篇均</span>
     </div>
   </div>

@@ -83,7 +83,6 @@ const ceiling = computed(() => {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--cn-accent);
-  opacity: 0.76;
+  background: var(--cn-primary);
 }
 </style>

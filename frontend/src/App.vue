@@ -402,7 +402,13 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <main id="main-content" ref="mainEl" class="page" tabindex="-1">
+      <main
+        id="main-content"
+        ref="mainEl"
+        class="page"
+        :class="{ 'cn-reading-page': route.meta.publicDiscovery }"
+        tabindex="-1"
+      >
         <RouterView :key="viewKey" />
       </main>
 

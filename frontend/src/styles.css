@@ -9,30 +9,31 @@
  *     分辨标题与界面文字。
  *  2. 线条替代表面。面板之间用 1px 细线与极浅的底色区分，不用圆角卡片加投影堆叠。
  *     页面信息密度高，多层浮起的卡片会让「哪个是容器、哪个是内容」变得难读。
- *  3. 单一强调色（深靛蓝）。语义色（绿/琥珀/红/紫）只在确实承载语义的位置出现：
+ *  3. 纸白为底，深海军蓝用于标题和主操作，酒红用于选中与焦点。语义色（绿/琥珀/红/紫）用于：
  *     数据性质、审核状态、错误提示。它们不做装饰。
  *  4. 不用渐变、不用大圆角胶囊、不用彩色斑块标题。这三样是「生成感」的主要来源，
  *     也都会与「来源原值 / 置信度 / 数据性质」这类真正需要被看见的标注抢注意力。
  */
 
 :root {
-  /* DESIGN.md 官方 Design Tokens（Editorial Minimalism / Technical Data Workspace） */
-  --cn-canvas: #fbfbfb;
+  /* 纸白、海军蓝与酒红，业务状态继续使用独立语义色。 */
+  --cn-canvas: #fafaf7;
   --cn-surface: #ffffff;
-  --cn-surface-subtle: #f3f3f3;
-  --cn-surface-tonal: #ebebeb;
-  --cn-hairline: #d7dbdd;
-  --cn-hairline-soft: #eaeced;
+  --cn-surface-subtle: #eef1f7;
+  --cn-surface-tonal: #e2e7f1;
+  --cn-hairline: #d9d9d2;
+  --cn-hairline-soft: #ebeae4;
 
-  --cn-ink: #0b2833;
-  --cn-ink-muted: #475d65;
-  --cn-ink-subtle: #839297;
+  --cn-ink: #1f2430;
+  --cn-ink-muted: #5c6472;
+  --cn-ink-subtle: #666d7a;
 
-  --cn-primary: #252525;
-  --cn-on-primary: #fbfbfb;
-  --cn-accent: #016a71;
-  --cn-accent-bright: #32b8c6;
-  --cn-accent-tint: #dbeaea;
+  --cn-primary: #1c2b4a;
+  --cn-primary-hover: #304364;
+  --cn-on-primary: #ffffff;
+  --cn-accent: #8c1c3e;
+  --cn-accent-bright: #ad395b;
+  --cn-accent-tint: #f8edf1;
 
   --cn-positive: #016b1d;
   --cn-negative: #a23544;
@@ -44,13 +45,13 @@
   --panel: var(--cn-surface);
   --panel-alt: var(--cn-surface-subtle);
   --rule: var(--cn-hairline);
-  --rule-strong: #c2c9cc;
+  --rule-strong: #b9b9b1;
   --text: var(--cn-ink);
   --text-dim: var(--cn-ink-muted);
   --text-faint: var(--cn-ink-subtle);
 
   --accent: var(--cn-accent);
-  --accent-dark: #015358;
+  --accent-dark: #731332;
   --accent-soft: var(--cn-accent-tint);
 
   --ok: var(--cn-positive);
@@ -66,11 +67,11 @@
   --simulated: var(--cn-simulated);
   --mixed: var(--cn-warn);
 
-  --radius: 12px;
-  --radius-sm: 8px;
+  --radius: 8px;
+  --radius-sm: 6px;
   --radius-tag: 6px;
-  --cn-card-border: #e6e9ec;
-  --radius-composer: 18px;
+  --cn-card-border: var(--cn-hairline);
+  --radius-composer: 12px;
   --sidebar-width: 232px;
   --sidebar-rail: 64px;
   --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
@@ -91,17 +92,18 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+  font: 14.5px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
     'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 a {
-  color: var(--accent);
+  color: var(--cn-primary);
   text-decoration: none;
 }
 
 a:hover {
+  color: var(--cn-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -114,7 +116,7 @@ h4 {
   line-height: 1.35;
   font-weight: 600;
   font-family: var(--serif);
-  color: var(--text);
+  color: var(--cn-primary);
 }
 
 h1 {
@@ -177,11 +179,12 @@ code,
   font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  color: var(--cn-primary);
 }
 
 .brand-mark em {
   font-style: normal;
-  color: var(--accent);
+  color: var(--cn-primary);
 }
 
 .brand-sub {
@@ -223,8 +226,8 @@ code,
 }
 
 .quick-search button:hover {
-  background: #3a3a3a;
-  border-color: #3a3a3a;
+  background: var(--cn-primary-hover);
+  border-color: var(--cn-primary-hover);
 }
 
 .topbar-right {
@@ -366,12 +369,12 @@ code,
 .panel {
   background: var(--cn-surface);
   border: 1px solid var(--cn-card-border);
-  border-radius: 12px;
+  border-radius: var(--radius);
   margin-bottom: 16px;
 }
 
 .panel-head {
-  padding: 22px 22px 0;
+  padding: 24px 24px 0;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -385,7 +388,7 @@ code,
 }
 
 .panel-body {
-  padding: 20px 22px;
+  padding: 16px 24px 24px;
 }
 
 .panel-body.tight {
@@ -415,17 +418,18 @@ code,
   min-width: 0;
   background: var(--cn-surface);
   border: 1px solid var(--cn-card-border);
-  border-radius: 12px;
-  padding: 20px 22px;
+  border-radius: var(--radius);
+  padding: 16px 20px;
 }
 
 .metric-label {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 13px;
   margin-bottom: 4px;
 }
 
 .metric-value {
+  color: var(--cn-primary);
   font-size: 27px;
   font-weight: 600;
   font-variant-numeric: lining-nums tabular-nums;
@@ -434,7 +438,7 @@ code,
 
 .metric-sub {
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   margin-top: 3px;
   line-height: 1.5;
 }
@@ -665,8 +669,8 @@ textarea {
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: #3a3a3a;
-  border-color: #3a3a3a;
+  background: var(--cn-primary-hover);
+  border-color: var(--cn-primary-hover);
 }
 
 .btn.danger {
@@ -740,8 +744,8 @@ table.data td.num {
  * 与 Google Scholar / DBLP 的阅读习惯一致。
  */
 .result-item {
-  padding: 13px 15px;
-  border-bottom: 1px solid var(--rule);
+  padding: 16px;
+  border-bottom: 1px solid var(--cn-hairline-soft);
 }
 
 .result-item:last-child {
@@ -749,15 +753,16 @@ table.data td.num {
 }
 
 .result-title {
+  color: var(--cn-primary);
   font-family: var(--serif);
-  font-size: 16px;
+  font-size: 18.5px;
   font-weight: 600;
   line-height: 1.4;
   margin-bottom: 3px;
 }
 
 .result-title a {
-  color: var(--text);
+  color: inherit;
 }
 
 /*
@@ -796,16 +801,15 @@ table.data td.num {
 }
 
 .result-source {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-dim);
-  font-style: italic;
 }
 
 .result-meta {
   color: var(--text-dim);
   font-size: 12.5px;
   display: flex;
-  gap: 14px;
+  gap: 4px 12px;
   flex-wrap: wrap;
   align-items: center;
   line-height: 1.7;
@@ -1627,11 +1631,11 @@ main.page:focus {
 .cn-side-nav a {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 10px;
-  margin-bottom: 2px;
-  border-radius: 8px;
-  font-size: 13.5px;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  font-size: 14px;
   color: var(--cn-ink-muted);
   text-decoration: none;
   white-space: nowrap;
@@ -1650,7 +1654,8 @@ main.page:focus {
 }
 
 .cn-side-nav a.router-link-active {
-  background: var(--cn-accent-tint);
+  background: var(--cn-surface);
+  box-shadow: inset 2px 0 var(--cn-accent);
   color: var(--cn-accent);
   font-weight: 600;
 }
@@ -1668,7 +1673,7 @@ main.page:focus {
 }
 
 .cn-workspace-col .topbar {
-  background: var(--cn-surface);
+  background: var(--cn-canvas);
   border-bottom: 1px solid var(--cn-hairline);
   position: sticky;
   top: 0;
@@ -1684,6 +1689,11 @@ main.page:focus {
 .cn-workspace-col .page {
   max-width: 1320px;
   padding: 20px 24px 32px;
+}
+
+.cn-workspace-col .cn-reading-page {
+  max-width: 1120px;
+  padding-block: 32px 48px;
 }
 
 .cn-workspace-col .scope-strip,
@@ -1702,8 +1712,8 @@ main.page:focus {
 /* DESIGN.md Day-1 约定基础类名 */
 .cn-panel {
   background: var(--cn-surface);
-  border: 1px solid var(--cn-hairline);
-  border-radius: 12px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: var(--radius);
   overflow: hidden;
   margin-bottom: 16px;
 }
@@ -1734,17 +1744,18 @@ main.page:focus {
   border-color: var(--cn-primary);
 }
 .cn-btn-primary:hover:not(:disabled) {
-  background: #3a3a3a;
+  background: var(--cn-primary-hover);
+  border-color: var(--cn-primary-hover);
   text-decoration: none;
 }
 
 .cn-btn-tonal {
-  background: var(--cn-surface-tonal);
-  color: var(--cn-ink);
+  background: var(--cn-surface-subtle);
+  color: var(--cn-primary);
   border-color: var(--cn-hairline-soft);
 }
 .cn-btn-tonal:hover:not(:disabled) {
-  background: #e0e2e3;
+  background: var(--cn-surface-tonal);
   text-decoration: none;
 }
 
@@ -1805,7 +1816,7 @@ main.page:focus {
 .cn-badge--accent {
   color: var(--cn-accent);
   background: var(--cn-accent-tint);
-  border-color: #bdd8da;
+  border-color: #eacbd5;
 }
 .cn-badge--simulated {
   color: var(--cn-simulated);
@@ -1815,16 +1826,16 @@ main.page:focus {
 /* 双层检索框 */
 .cn-composer {
   min-width: 0;
-  padding: 12px 13px 11px;
+  padding: 12px 16px;
   background: var(--cn-surface);
-  border: 1px solid #dfe3e6;
-  border-radius: 18px;
-  box-shadow: 0 4px 20px rgba(11, 40, 51, 0.04);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-composer);
   text-align: left;
 }
 
 .cn-composer:focus-within {
   border-color: var(--cn-accent);
+  outline: 2px solid var(--cn-accent-tint);
 }
 
 .cn-composer-input,
@@ -1855,7 +1866,7 @@ main.page:focus {
 }
 
 .cn-composer-toolbar {
-  margin-top: 5px;
+  margin-top: 8px;
   justify-content: space-between;
 }
 
@@ -1873,11 +1884,11 @@ main.page:focus {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   background: var(--cn-primary);
   color: var(--cn-on-primary);
   cursor: pointer;
@@ -2076,9 +2087,9 @@ main.page:focus {
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 13px 10px;
+  padding: 16px 12px;
   border-bottom: 1px solid var(--cn-hairline-soft);
-  border-radius: 8px;
+  border-radius: 0;
   cursor: pointer;
   transition: background 0.1s ease;
 }
@@ -2096,7 +2107,7 @@ main.page:focus {
 }
 
 .cn-paper-title-link {
-  color: var(--cn-ink);
+  color: var(--cn-primary);
   text-decoration: none;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -2143,7 +2154,7 @@ main.page:focus {
 .cn-paper-title {
   margin: 0 0 6px;
   font-family: var(--serif);
-  font-size: 17px;
+  font-size: 19px;
   font-weight: 600;
   line-height: 1.38;
   overflow-wrap: anywhere;
@@ -2328,9 +2339,10 @@ main.page:focus {
 }
 
 .cn-abstract-text {
+  max-inline-size: 76ch;
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 15px;
+  line-height: 1.75;
   color: var(--cn-ink);
   overflow-wrap: break-word;
 }
@@ -2780,7 +2792,7 @@ main.page:focus {
   border: 1px solid var(--cn-hairline);
   border-radius: 12px;
   background: var(--cn-surface);
-  box-shadow: 0 8px 28px rgb(11 40 51 / 10%);
+  box-shadow: 0 8px 28px rgb(28 43 74 / 10%);
   font-size: 12px;
 }
 
@@ -2818,14 +2830,14 @@ main.page:focus {
   padding: 10px 14px;
   height: 46px;
   border: 0;
-  border-bottom: 1px solid #eff1f3;
+  border-bottom: 1px solid var(--cn-hairline-soft);
   text-align: left;
   vertical-align: middle;
 }
 
 :is(.cn-table, .cn-data-table) th {
   background: var(--cn-surface);
-  color: #64747b;
+  color: var(--cn-ink-muted);
   font-size: 12px;
   font-weight: 600;
 }
@@ -2835,22 +2847,23 @@ main.page:focus {
 }
 
 :is(.cn-table, .cn-data-table) tbody tr:hover {
-  background: #f7fafa;
+  background: var(--cn-surface-subtle);
 }
 
 .cn-public-head {
-  margin-bottom: 22px;
+  margin-bottom: 24px;
 }
 
 .cn-public-head h1 {
-  margin: 0 0 4px;
-  font-size: clamp(24px, 3vw, 26px);
-  font-weight: 500;
+  margin: 0 0 8px;
+  font-size: clamp(26px, 3.2vw, 34px);
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .cn-public-head p {
   color: var(--cn-ink-muted);
+  max-inline-size: 68ch;
   margin: 0;
 }
 
@@ -2865,9 +2878,9 @@ main.page:focus {
 
 .cn-search-modes {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
-  margin: 14px 0 20px;
+  margin: 16px 0 24px;
 }
 
 .cn-search-modes .cn-pill {
@@ -2915,6 +2928,10 @@ main.page:focus {
 
   .cn-session-name {
     display: none;
+  }
+
+  .cn-workspace-col .cn-reading-page {
+    padding: 24px 16px 32px;
   }
 
   .cn-status-panel {

@@ -139,7 +139,7 @@ const gaps = computed(() => {
           :y="HEIGHT - PAD_B - bar.height"
           :width="bar.width"
           :height="bar.height"
-          :fill="bar.unknown ? 'var(--cn-simulated)' : 'var(--cn-accent)'"
+          :fill="bar.unknown ? 'var(--cn-simulated)' : 'var(--cn-primary)'"
           :opacity="bar.unknown ? 0.75 : 0.85"
           rx="1"
         >
@@ -168,7 +168,7 @@ const gaps = computed(() => {
     </svg>
 
     <div class="legend cn-chart-legend">
-      <span><span class="swatch" style="background: var(--cn-accent)"></span>年份已知</span>
+      <span><span class="swatch" style="background: var(--cn-primary)"></span>年份已知</span>
       <span v-if="(unknownAmount ?? 0) > 0">
         <span class="swatch" style="background: var(--cn-simulated)"></span>年份未知（单列）
       </span>
