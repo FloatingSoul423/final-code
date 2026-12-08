@@ -16,9 +16,6 @@
 
 \set ON_ERROR_STOP on
 
--- 固定种子：同一 seed 与同一 n 必须得到同一批数据，便于两次运行对比。
-SELECT setseed(:'seed'::float8);
-
 -- -----------------------------------------------------------------------------
 -- 1. 词表：400 个「双词根」术语，按 Zipf 式偏斜取用（低编号更常被取到）
 -- -----------------------------------------------------------------------------
@@ -61,11 +58,16 @@ WITH base AS (
              WHEN r < 0.90 THEN 'PROJECT'
              ELSE 'AWARD'
            END AS type,
-           r,
            r2,
-           r3
+           r3,
+           r4
     FROM (
-        SELECT i, random() AS r, random() AS r2, random() AS r3
+        -- 与 seed-core.sql 按相同 seed 和成果序号派生实体字段。
+        SELECT i,
+               (hashtext(:'seed' || ':type:' || i)::bigint + 2147483648) / 4294967296.0 AS r,
+               (hashtext(:'seed' || ':visibility:' || i)::bigint + 2147483648) / 4294967296.0 AS r2,
+               (hashtext(:'seed' || ':status:' || i)::bigint + 2147483648) / 4294967296.0 AS r3,
+               (hashtext(:'seed' || ':year:' || i)::bigint + 2147483648) / 4294967296.0 AS r4
         FROM generate_series(1, :n) i
     ) s
 ),
@@ -96,10 +98,11 @@ SELECT 'gen0001',
        CASE WHEN r2 < 0.92 THEN 'PUBLIC' WHEN r2 < 0.98 THEN 'RESTRICTED' ELSE 'PRIVATE' END,
        CASE WHEN r3 < 0.90 THEN 'EFFECTIVE' WHEN r3 < 0.97 THEN 'PENDING_GOVERNANCE' ELSE 'WITHDRAWN' END,
        CASE WHEN r3 < 0.05 THEN NULL
-            ELSE (1990 + floor(power(random(), 0.6) * 37))::int END,
-       CASE WHEN type = 'PAPER' THEN '10.9999/perf.' || i ELSE NULL END,
-       CASE WHEN type = 'PAPER' THEN '期刊第' || (1 + floor(random() * 500))::int || '卷' END,
-       CASE WHEN type = 'PAPER' THEN floor(power(random(), 3) * 5000)::bigint END,
+            ELSE (1990 + floor(power(r4, 0.6) * 37))::int END,
+       CASE WHEN type = 'PAPER' THEN '10.9999/perf.' || lpad(i::text, 8, '0') END,
+       CASE WHEN type = 'PAPER' THEN '期刊第' || (1 + abs(hashtext('perf-' || lpad(i::text, 8, '0'))::bigint) % 500) || '卷' END,
+       CASE WHEN type = 'PAPER' THEN floor(power(
+           (abs(hashtext('perf-' || lpad(i::text, 8, '0') || 'c')::bigint) % 10000) / 10000.0, 3) * 5000)::bigint END,
        CASE WHEN type = 'PAPER' THEN 'PERF_SEED' END,
        NULL,
        1,
