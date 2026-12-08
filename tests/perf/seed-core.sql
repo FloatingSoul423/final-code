@@ -13,8 +13,6 @@
 
 \set ON_ERROR_STOP on
 
-SELECT setseed(:'seed'::float8);
-
 DELETE FROM core_paper WHERE achievement_id LIKE 'perf-%';
 DELETE FROM core_patent WHERE achievement_id LIKE 'perf-%';
 DELETE FROM core_research_project WHERE achievement_id LIKE 'perf-%';
@@ -42,8 +40,13 @@ WITH base AS (
                 WHEN r < 0.70 THEN 'PATENT'
                 WHEN r < 0.90 THEN 'PROJECT'
                 ELSE 'AWARD' END AS type,
-           r2, r3
-    FROM (SELECT i, random() AS r, random() AS r2, random() AS r3
+           r2, r3, r4
+    -- 每个字段绑定 seed 和成果序号，两个实例的执行计划可以独立变化。
+    FROM (SELECT i,
+          (hashtext(:'seed' || ':type:' || i)::bigint + 2147483648) / 4294967296.0 AS r,
+          (hashtext(:'seed' || ':visibility:' || i)::bigint + 2147483648) / 4294967296.0 AS r2,
+          (hashtext(:'seed' || ':status:' || i)::bigint + 2147483648) / 4294967296.0 AS r3,
+          (hashtext(:'seed' || ':year:' || i)::bigint + 2147483648) / 4294967296.0 AS r4
           FROM generate_series(1, :n) i) s
 ),
 titled AS (
@@ -70,7 +73,7 @@ SELECT 'perf-' || lpad(i::text, 8, '0'),
        -- core 侧合法取值是 HIDDEN，query 侧读模型写的是 PRIVATE，这是既有映射，不是笔误
        CASE WHEN r2 < 0.92 THEN 'PUBLIC' WHEN r2 < 0.98 THEN 'RESTRICTED' ELSE 'HIDDEN' END,
        CASE WHEN r3 < 0.90 THEN 'EFFECTIVE' WHEN r3 < 0.97 THEN 'PENDING_GOVERNANCE' ELSE 'WITHDRAWN' END,
-       CASE WHEN r3 < 0.05 THEN NULL ELSE (1990 + floor(power(random(), 0.6) * 37))::int END,
+       CASE WHEN r3 < 0.05 THEN NULL ELSE (1990 + floor(power(r4, 0.6) * 37))::int END,
        CASE WHEN r3 < 0.05 THEN NULL ELSE 'YEAR' END,
        1
 FROM titled;
@@ -79,8 +82,8 @@ INSERT INTO core_paper (achievement_id, doi, doi_norm, venue, citation_count, ci
 SELECT a.id,
        '10.9999/perf.' || substring(a.id from 6),
        lower('10.9999/perf.' || substring(a.id from 6)),
-       '期刊第' || (1 + (abs(hashtext(a.id)) % 500)) || '卷',
-       (abs(hashtext(a.id || 'c')) % 5000),
+       '期刊第' || (1 + abs(hashtext(a.id)::bigint) % 500) || '卷',
+       floor(power((abs(hashtext(a.id || 'c')::bigint) % 10000) / 10000.0, 3) * 5000)::int,
        'PERF_SEED'
 FROM core_achievement a
 WHERE a.type = 'PAPER' AND a.id LIKE 'perf-%';

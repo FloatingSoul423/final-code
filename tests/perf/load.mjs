@@ -1,10 +1,7 @@
 // =============================================================================
 // 活跃用户混合负载生成器（C 阶段）
 //
-// 为什么自己写而不是 k6/JMeter：本机没有可复现的 k6 安装，引入 Instrument 与代理配置的
-// 成本高于收益。Node 22 自带 fetch/undici，脚本只有这一个文件，结果可重跑、可对照。
-// 代价是要自己统计分位、自己控制到达节奏——所以这里的口径都写在参数与输出里，
-// 不使用「100 并发」这种无法核对的描述。
+// Node 22+ 与独立的 undici Agent，经过 npm ci --prefix tests/perf 安装。
 //
 // 口径（与老师指导 §7.3 一致）：
 //   * 「活跃用户」= 一个虚拟用户在思考时间之外循环执行一次任务；100 个活跃用户不等于 100 RPS，
@@ -19,8 +16,9 @@
 //     --think=1000 --maxId=1000000 --out=reports/perf/<run>/load-100.json
 // =============================================================================
 
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { Agent, Pool, fetch } from 'undici'
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((a) => {
@@ -29,15 +27,45 @@ const args = Object.fromEntries(
   })
 )
 
-const VUS = Number(args.vus ?? 10)
-const WARMUP = Number(args.warmup ?? 60)
-const SECONDS = Number(args.seconds ?? 300)
-const THINK = Number(args.think ?? 1000)
+function integer(name, fallback, min = 1) {
+  const value = Number(args[name] ?? fallback)
+  if (!Number.isSafeInteger(value) || value < min) throw new Error(`--${name} must be an integer >= ${min}`)
+  return value
+}
+
+const VUS = integer('vus', 10)
+const WARMUP = integer('warmup', 60, 0)
+const SECONDS = integer('seconds', 300)
+const THINK = integer('think', 1000, 0)
 const QUERY = args.query ?? 'http://127.0.0.1:18083'
 const CORE = args.core ?? 'http://127.0.0.1:18081'
-const MAX_ID = Number(args.maxId ?? 1000000)
+const MAX_ID = integer('maxId', 1000000)
 const OUT = args.out ?? 'reports/perf/load.json'
-const TIMEOUT_MS = Number(args.timeout ?? 20000)
+const TIMEOUT_MS = integer('timeout', 20000)
+const CONNECTIONS = integer('connections', VUS)
+const fixtures = args.fixtures ? JSON.parse(readFileSync(args.fixtures, 'utf8')) : null
+if (args.fixtures && !['detailIds', 'scholarIds'].every(
+  key => Array.isArray(fixtures?.[key]) && fixtures[key].length && fixtures[key].every(id => typeof id === 'string' && id)
+)) {
+  throw new Error('--fixtures requires non-empty detailIds and scholarIds')
+}
+
+const pools = new Map()
+const dispatcher = new Agent({
+  connections: CONNECTIONS,
+  pipelining: 1,
+  factory(origin, options) {
+    const pool = new Pool(origin, options)
+    pools.set(String(origin), { pool, peakQueued: 0 })
+    return pool
+  }
+})
+
+function recordQueues() {
+  for (const state of pools.values()) {
+    state.peakQueued = Math.max(state.peakQueued, state.pool.stats.queued)
+  }
+}
 
 // 热门／冷门／零命中三类关键词混用，避免全部落在同一个缓存或同一个索引路径上。
 const KEYWORDS = ['图神经网络', '医学影像', '学术图谱', '数据治理', '构结构分析方法', '能源调度']
@@ -51,6 +79,7 @@ const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 const jitter = () => Math.floor(Math.random() * THINK * 0.5)
 
 function achievementId() {
+  if (fixtures) return pick(fixtures.detailIds)
   const n = 1 + Math.floor(Math.random() * MAX_ID)
   return 'perf-' + String(n).padStart(8, '0')
 }
@@ -114,11 +143,11 @@ const SCENARIOS = [
     name: 'detail.achievement',
     weight: 15,
     url() {
-      return CORE + '/api/v1/public/achievements/' + achievementId()
+      return CORE + '/api/v1/public/achievements/' + encodeURIComponent(achievementId())
     },
     check(body) {
       // 详情接口对不可见/不存在都返回错误码，这属于业务错误，不能算成功。
-      if (body?.code && body.code !== 'OK') return 'code=' + body.code
+      if (body?.code !== 'OK' || !body.data?.id) return '成果详情结构不符'
       return null
     }
   },
@@ -138,7 +167,7 @@ const SCENARIOS = [
     weight: 5,
     url() {
       const params = new URLSearchParams({
-        scholarId: 'sch-perf-' + (1 + Math.floor(Math.random() * 5000)),
+        scholarId: fixtures ? pick(fixtures.scholarIds) : 'sch-perf-' + (1 + Math.floor(Math.random() * 5000)),
         depth: '1',
         dataNature: 'ALL'
       })
@@ -167,12 +196,12 @@ for (const s of SCENARIOS) {
 }
 
 const startedAt = Date.now()
-const stopAt = startedAt + (WARMUP + SECONDS) * 1000
+const steadyAt = performance.now() + WARMUP * 1000
+const stopAt = steadyAt + SECONDS * 1000
 let inFlight = 0
 let peakInFlight = 0
-let warmupDone = false
-
-async function oneRequest(vu) {
+let steadyCompletedWithinWindow = 0
+async function oneRequest() {
   const scenario = pickScenario()
   const st = stats.get(scenario.name)
   const url = scenario.url()
@@ -181,19 +210,21 @@ async function oneRequest(vu) {
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS)
   inFlight++
   peakInFlight = Math.max(peakInFlight, inFlight)
-  let counted = warmupDone
+  const counted = started >= steadyAt
   try {
-    const res = await fetch(url, { signal: ac.signal, headers: { accept: 'application/json' } })
-    const elapsed = performance.now() - started
+    const pending = fetch(url, { dispatcher, signal: ac.signal, headers: { accept: 'application/json' } })
+    recordQueues()
+    const res = await pending
     let body = null
     try {
       body = await res.json()
-    } catch {
-      /* 非 JSON 响应按结构错误处理 */
+    } catch (error) {
+      if (ac.signal.aborted) throw error
+      // 非 JSON 响应按结构错误处理。
     }
     if (!counted) return
     st.count++
-    st.latencies.push(elapsed)
+    st.latencies.push(performance.now() - started)
     if (res.status !== 200) {
       st.httpError++
       if (st.errors.length < 5) st.errors.push(`HTTP ${res.status} ${url}`)
@@ -211,7 +242,7 @@ async function oneRequest(vu) {
     st.count++
     const elapsed = performance.now() - started
     st.latencies.push(elapsed)
-    if (e.name === 'AbortError') {
+    if (ac.signal.aborted) {
       st.timeout++
       if (st.errors.length < 5) st.errors.push(`timeout ${url}`)
     } else {
@@ -219,16 +250,17 @@ async function oneRequest(vu) {
       if (st.errors.length < 5) st.errors.push(`${e.name}: ${e.message} ${url}`)
     }
   } finally {
+    if (counted && performance.now() < stopAt) steadyCompletedWithinWindow++
     clearTimeout(timer)
     inFlight--
   }
 }
 
-async function vuLoop(vu) {
-  while (Date.now() < stopAt) {
-    await oneRequest(vu)
-    const wait = THINK + jitter()
-    await new Promise((r) => setTimeout(r, wait))
+async function vuLoop() {
+  while (performance.now() < stopAt) {
+    await oneRequest()
+    const wait = Math.min(THINK + jitter(), stopAt - performance.now())
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
   }
 }
 
@@ -260,28 +292,20 @@ function summarize() {
   return rows
 }
 
-console.log(`vus=${VUS} warmup=${WARMUP}s steady=${SECONDS}s think=${THINK}ms query=${QUERY} core=${CORE}`)
+console.log(`vus=${VUS} warmup=${WARMUP}s steady=${SECONDS}s think=${THINK}ms connections_per_origin=${CONNECTIONS} query=${QUERY} core=${CORE}`)
 
-setTimeout(() => {
-  warmupDone = true
-  for (const st of stats.values()) {
-    st.count = 0
-    st.ok = 0
-    st.httpError = 0
-    st.timeout = 0
-    st.business = 0
-    st.latencies = []
-  }
-  console.log(`--- 预热结束，进入 ${SECONDS}s 稳定段 ---`)
-}, WARMUP * 1000)
-
-const vus = Array.from({ length: VUS }, (_, i) => vuLoop(i))
-await Promise.all(vus)
+try {
+  await Promise.all(Array.from({ length: VUS }, () => vuLoop()))
+} finally {
+  await dispatcher.close()
+}
 
 const endedAt = Date.now()
 const rows = summarize()
 const totalRequests = rows.reduce((s, r) => s + r.requests, 0)
 const totalOk = rows.reduce((s, r) => s + r.ok, 0)
+const latencies = [...stats.values()].flatMap(st => st.latencies).sort((a, b) => a - b)
+const percentileMs = p => latencies.length ? Number(percentile(latencies, p).toFixed(2)) : null
 const result = {
   startedAt: new Date(startedAt).toISOString(),
   endedAt: new Date(endedAt).toISOString(),
@@ -290,9 +314,13 @@ const result = {
   steadySeconds: SECONDS,
   thinkTimeMs: THINK,
   peakInFlight,
+  connectionsPerOrigin: CONNECTIONS,
+  clientPoolPeakQueued: Object.fromEntries([...pools].map(([origin, state]) => [origin, state.peakQueued])),
   steadyRequests: totalRequests,
   steadyRps: +(totalRequests / SECONDS).toFixed(2),
+  steadyCompletedWithinWindow,
   overallSuccessRate: totalRequests === 0 ? null : +(totalOk / totalRequests).toFixed(4),
+  latencyMs: { p50: percentileMs(50), p95: percentileMs(95), p99: percentileMs(99) },
   scenarios: rows,
   note:
     'RPS 是稳定段的平均值；活跃用户数不等于 RPS。业务失败指 HTTP 200 但结果结构/语义不自洽，未从样本中剔除。'
