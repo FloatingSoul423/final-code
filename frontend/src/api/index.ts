@@ -79,9 +79,10 @@ export const queryApi = {
    * 与检索共用同一道公开资格屏障与数据性质口径，因此必须把当前口径传上去：漏传会让演示口径下
    * 的建议与真实口径下的结果对不上，用户点进详情才发现目标不存在。
    */
-  suggest(q: string, dataNature?: string, limit = 6) {
+  suggest(q: string, dataNature?: string, limit = 6, signal?: AbortSignal) {
     return request<SearchSuggestions>('query', '/api/v1/public/search/suggest', {
       query: { q, dataNature, limit },
+      signal,
     })
   },
 

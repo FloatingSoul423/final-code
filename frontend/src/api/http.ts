@@ -138,6 +138,7 @@ function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
 
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+  signal?: AbortSignal
   /**
    * 查询参数。数组表示同名参数重复出现（`ids=a&ids=b`），用于批量导出这类「一次带一组成果」的读接口：
    * 拼成逗号串依赖「值里不会有逗号」这个不由我们保证的约定。
@@ -239,6 +240,7 @@ async function send<T>(
     response = await fetch(buildUrl(service, path, options.query), {
       method,
       headers,
+      signal: options.signal,
       // 会话走 Cookie，必须带上；代理是同源的，无需处理 CORS 凭据问题。
       credentials: 'same-origin',
       body: options.form
@@ -248,6 +250,7 @@ async function send<T>(
           : JSON.stringify(options.body),
     })
   } catch (cause) {
+    if (options.signal?.aborted) throw cause
     // 网络层失败与业务失败必须区分：前者说明目标服务没起来，后者说明它回答了「不行」。
     // 把两者都报成「请求失败」，排查时会先怀疑代码而不是进程状态。
     throw new ApiError(

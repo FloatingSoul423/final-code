@@ -15,6 +15,7 @@ import type { TopicInsight } from '@/api/types'
 import { useAsync } from '@/composables/useAsync'
 import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import CnIcon from '@/components/CnIcon.vue'
 import BarList from '@/components/BarList.vue'
 import YearTrend from '@/components/YearTrend.vue'
 
@@ -54,9 +55,10 @@ const citationRulesNote = computed(() => {
 
 <template>
   <div>
-    <div v-if="notFound" class="empty" style="margin: 24px 0">
-      该领域在当前数据口径下没有可公开的成果。它可能不存在，也可能相关成果尚未公开——这两种情况
-      平台都只能如实回答「看不到」，不会猜测原因。
+    <div v-if="notFound" class="empty cn-topic-empty">
+      <CnIcon name="book-open" :size="22" />
+      <p>当前口径下没有可查看的领域成果。</p>
+      <RouterLink to="/hotspots">浏览关键词热点</RouterLink>
     </div>
 
     <AsyncBlock
@@ -68,16 +70,16 @@ const citationRulesNote = computed(() => {
       empty-text="该领域暂无统计数据。"
     >
       <template v-if="data">
-        <h1 style="margin-bottom: 4px; font-size: 26px">
-          {{ data.topic.canonicalNameKnown ? data.topic.canonicalName : '（领域名称待补）' }}
-        </h1>
-        <div class="result-meta" style="margin-bottom: 16px">
-          <span class="tiny faint mono">标识 {{ data.topic.topicId }}</span>
-          <span v-if="inferenceNote" class="tiny faint">{{ inferenceNote }}</span>
-          <span class="tiny faint">{{ data.scope.note }}</span>
-        </div>
+        <header class="cn-public-head">
+          <RouterLink class="cn-inline-icon small" to="/hotspots"><CnIcon name="chevron-left" :size="15" />关键词热点</RouterLink>
+          <h1>{{ data.topic.canonicalNameKnown ? data.topic.canonicalName : '领域名称待补' }}</h1>
+          <div class="result-meta">
+            <span v-if="inferenceNote" class="tiny dim">{{ inferenceNote }}</span>
+            <span class="tiny dim">{{ data.scope.note }}</span>
+          </div>
+        </header>
 
-        <div class="grid cols-4" style="margin-bottom: 20px">
+        <div class="grid cols-4 cn-topic-metrics">
           <div class="metric">
             <div class="metric-label">公开生效成果</div>
             <div class="metric-value">{{ data.totals.achievements.toLocaleString() }}</div>
@@ -96,7 +98,7 @@ const citationRulesNote = computed(() => {
           </div>
         </div>
 
-        <div class="panel" style="margin-bottom: 16px">
+        <div class="panel">
           <div class="panel-head">
             <h2>年度趋势</h2>
             <span class="tiny faint">按成果发表年份计数；年份未知单列，不并入任何年份</span>
@@ -125,7 +127,7 @@ const citationRulesNote = computed(() => {
                 "
                 empty-text="该领域下没有可归属机构的成果。"
               />
-              <p v-if="data.totals.achievementsWithUnknownOrganization > 0" class="tiny faint" style="margin: 10px 0 0">
+              <p v-if="data.totals.achievementsWithUnknownOrganization > 0" class="tiny dim cn-topic-note">
                 另有 {{ data.totals.achievementsWithUnknownOrganization }} 条成果机构未知，不参与排名。
               </p>
             </div>
@@ -137,25 +139,14 @@ const citationRulesNote = computed(() => {
               <span class="tiny faint">待核验 / 争议 / 已排除关系不计入</span>
             </div>
             <div class="panel-body">
-              <div v-if="data.topScholars.length === 0" class="empty">
-                该领域下没有关系合格的学者贡献。
-              </div>
-              <div v-else>
-                <div
-                  v-for="(row, index) in data.topScholars"
-                  :key="row.scholarId"
-                  style="display: flex; gap: 8px; align-items: baseline; margin-bottom: 7px; font-size: 13px"
-                >
-                  <span class="mono faint tiny" style="width: 22px">{{ index + 1 }}</span>
-                  <RouterLink
-                    :to="`/scholars/${row.scholarId}`"
-                    style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                  >
-                    {{ row.nameKnown ? row.name : row.scholarId }}
-                  </RouterLink>
-                  <span class="mono nowrap faint" style="margin-left: auto">{{ row.achievements }}</span>
-                </div>
-              </div>
+              <BarList
+                :items="data.topScholars.map((row) => ({
+                  label: (row.nameKnown && row.name) || row.scholarId,
+                  value: row.achievements,
+                  to: '/scholars/' + encodeURIComponent(row.scholarId),
+                }))"
+                empty-text="该领域下没有关系合格的学者贡献。"
+              />
             </div>
           </div>
 
@@ -178,7 +169,7 @@ const citationRulesNote = computed(() => {
           </div>
         </div>
 
-        <div class="panel" style="margin-bottom: 16px">
+        <div class="panel">
           <div class="panel-head">
             <h2>代表成果</h2>
             <span class="tiny faint">按发表年份降序，同年再按引用量降序</span>
@@ -192,7 +183,6 @@ const citationRulesNote = computed(() => {
                 v-for="row in data.representativeAchievements"
                 :key="row.achievementId"
                 class="result-item"
-                style="padding: 8px 0; border-bottom: 1px solid var(--border)"
               >
                 <RouterLink :to="`/achievements/${row.achievementId}`" class="result-title">
                   {{ row.title }}
@@ -208,7 +198,7 @@ const citationRulesNote = computed(() => {
                 </div>
               </div>
             </div>
-            <p class="tiny faint" style="margin: 10px 0 0">{{ citationRulesNote }}</p>
+            <p class="tiny dim cn-topic-note">{{ citationRulesNote }}</p>
           </div>
         </div>
 
@@ -218,9 +208,9 @@ const citationRulesNote = computed(() => {
             <span class="tiny faint mono">规则版本 {{ data.ruleVersion }} · 已发布修订 {{ data.publishedRevision }}</span>
           </div>
           <div class="panel-body">
-            <div v-for="(text, key) in data.countingRules" :key="key" style="margin-bottom: 6px">
+            <div v-for="(text, key) in data.countingRules" :key="key" class="cn-topic-rule">
               <span class="mono tiny faint">{{ key }}</span>
-              <span class="tiny" style="margin-left: 8px">{{ text }}</span>
+              <span class="tiny">{{ text }}</span>
             </div>
           </div>
         </div>
@@ -228,3 +218,24 @@ const citationRulesNote = computed(() => {
     </AsyncBlock>
   </div>
 </template>
+
+<style scoped>
+.cn-topic-empty p {
+  margin: 8px 0;
+}
+
+.cn-topic-metrics {
+  margin-bottom: 20px;
+}
+
+.cn-topic-note {
+  margin: 10px 0 0;
+}
+
+.cn-topic-rule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+}
+</style>
