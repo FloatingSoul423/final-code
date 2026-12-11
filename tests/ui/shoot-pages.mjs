@@ -4,30 +4,32 @@
 //       以及失败的 XHR/fetch 都记下来。只截图不看运行期异常，等于只验证了「长得像」，
 //       而管理类页面最容易出的问题恰恰是渲染时抛错（于是页面白屏或半渲染）。
 //
-// 本次新增的两件事（原版只截了 11 个列表/表单页）：
+// 除了截图，脚本还会验证以下两项。
 //   1. **详情页**。/achievements/:id 与 /scholars/:id 是字段名最容易读错的两页——读错不会
 //      报错，只会把「有 3 条参与关系」画成「暂无参与关系记录」。因此这里用真实标识打开，
 //      并把「页面上到底画出了什么」当作断言来核对，而不是只看截图顺不顺眼。
-//   2. **窄屏」。桌面 1440px 下四列指标排得开，窄屏下才会暴露塌陷。额外跑 820 与 390
+//   2. **窄屏**。桌面 1440px 下四列指标排得开，窄屏下才会暴露塌陷。额外跑 820 与 390
 //      两个视口，并检查是否出现横向溢出（scrollWidth 超出 clientWidth）。
 //
-// 登录：走真实的登录表单（用户名 cnadmin / 密码 cn-admin-Dev-2026），不用注入 cookie，
+// 登录：走真实的登录表单，不用注入 cookie，
 //       这样连登录链路本身也一并被验证。
 //
 // 运行（在 tests/ui 下）：node shoot-pages.mjs
 // 可覆盖：CN_CHROME（浏览器可执行文件）、CN_WEB（前端地址）、CN_QUERY（query 服务地址）、
-//         CN_SHOTS（截图目录）、CN_USER / CN_PASS（登录账号）。
+//         CN_SHOTS（截图目录）、CN_USER / CN_PASS（登录账号）、CN_Q（至少命中两页的关键词）。
 // 截图默认落在 tests/ui/.shots/，属可重建产物，已在 .gitignore 内。
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
+import { adminPassword, chromePath, expectedResponse, login } from './browser.js'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const QUERY = process.env.CN_QUERY || 'http://127.0.0.1:8083'
+const Q = process.env.CN_Q || 'graph'
 const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
 const USER = process.env.CN_USER || 'cnadmin'
-const PASS = process.env.CN_PASS || 'cn-admin-Dev-2026'
+const PASS = process.env.CN_PASS || adminPassword(BASE)
 
 // 直连服务取真实标识：走 query 服务拿成果、拿学者与领域分面，都是公开只读接口。
 async function sampleIds() {
@@ -44,9 +46,11 @@ async function sampleIds() {
 const { achievementId, scholarId, topicId } = await sampleIds()
 console.log(`样本标识：成果 ${achievementId || '(未取到)'} / 学者 ${scholarId || '(未取到)'} / 领域 ${topicId || '(未取到)'}`)
 
+if (!achievementId || !scholarId || !topicId) throw new Error('缺少公开成果、学者或领域样本，无法完成详情页巡检。')
+
 const PAGES = [
   { name: '01-home', path: '/', auth: false },
-  { name: '02-search', path: '/search?q=graph', auth: false },
+  { name: '02-search', path: `/search?q=${encodeURIComponent(Q)}`, auth: false },
   // 不带任何关键词的默认入口：项目类成果首屏、引用量字段缺失，历史上正是渲染崩溃的触发路径。
   { name: '02a-search-default', path: '/search', auth: false },
   // 学者作用域：与成果作用域共用一个页面，条件写在 scope 参数里。
@@ -65,47 +69,36 @@ const PAGES = [
   { name: '11-governance', path: '/governance', auth: true },
   { name: '12-ingestion', path: '/ingestion', auth: true },
   { name: '13-audit', path: '/audit', auth: true },
-  // 这三个此前漏在清单外：路由表一共 17 条，前 14 条覆盖了主要业务页，剩下的
-  // 「我的成果」「关系争议裁决」是 FR07 的落地页、404 是兜底页。漏掉它们意味着
-  // 「17 个页面全过」这句结论是拿 14 个页面得出的。
   { name: '15-contributions', path: '/portal/contributions', auth: true },
   { name: '16-relations', path: '/review/relations', auth: true },
   { name: '17-notfound', path: '/no-such-route-at-all', auth: false },
-  // 2026-10-18 新增两条：关键词热点（公开）与统一待办（登录后）。路由表现在 19 条，
-  // 漏掉新页的结果就是「全过」这句话只覆盖了旧页面。
   { name: '18-hotspots', path: '/hotspots', auth: false },
   { name: '19-todos', path: '/todos', auth: true },
+  { name: '20-indexed', path: '/indexed', auth: false },
+  { name: '21-organizations', path: '/organizations', auth: false },
+  { name: '22-account', path: '/portal/account', auth: true },
+  { name: '23-submissions', path: '/portal/submissions', auth: true },
+  { name: '24-submission-queue', path: '/governance/submissions', auth: true },
+  { name: '25-notifications', path: '/notifications', auth: true },
+  { name: '26-citation-ops', path: '/governance/citations', auth: true },
+  { name: '27-announcements', path: '/announcements', auth: true },
+  { name: '28-favorites', path: '/favorites', auth: true },
 ]
 
-// 窄屏核验：只跑关键页，重点看是否横向溢出。
+// 窄屏核验包含所有路由，额外检查带目标学者的认领入口。
 const NARROW = [
   { width: 820, height: 1180, tag: 'tab' },
   { width: 390, height: 844, tag: 'phone' },
 ]
-const NARROW_PAGES = [
-  { name: 'home', path: '/' },
-  { name: 'search', path: '/search?q=graph' },
-  { name: 'achievement', path: `/achievements/${achievementId}` },
-  { name: 'scholar', path: `/scholars/${scholarId}` },
-  { name: 'network', path: '/network' },
-  { name: 'ops', path: '/ops' },
-  { name: 'login', path: '/login' },
-  { name: 'portal', path: '/portal', auth: true },
-  { name: 'review', path: '/review', auth: true },
-  { name: 'governance', path: '/governance', auth: true },
-  { name: 'ingestion', path: '/ingestion', auth: true },
-  { name: 'audit', path: '/audit', auth: true },
-  { name: 'hotspots', path: '/hotspots' },
-  { name: 'todos', path: '/todos', auth: true },
-]
+const NARROW_PAGES = PAGES.filter(({ name }) => !['02a-search-default', '02b-search-scholars'].includes(name))
 
 mkdirSync(OUT, { recursive: true })
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--window-size=1440,1000'],
-  defaultViewport: { width: 1440, height: 1000 },
+  defaultViewport: { width: 1440, height: 1000, deviceScaleFactor: 2 },
 })
 
 const page = await browser.newPage()
@@ -113,26 +106,18 @@ const findings = []
 const assertions = []
 let current = ''
 
-// 预期内的失败请求。不加这层过滤，真回归会被这两条常驻噪声淹掉。
-//   - /core/api/v1/auth/me 401：未登录时读会话，这是「还没登录」的正常答复，不是故障。
-//   - /core/internal/v1/** 403：内部投递台账由服务令牌保护，浏览器会话必然被拒。
-//     这是 fail-closed 的设计行为（不看路径放行），页面也据此单独渲染「未授权读取」。
-const EXPECTED = [/\/core\/api\/v1\/auth\/me$/, /\/core\/internal\/v1\//]
-const isExpected = (text) => EXPECTED.some((re) => re.test(text))
-
+// 按状态码与路径共同识别预期失败，避免会话或权限端点的 5xx 被掩盖。
 page.on('console', (m) => {
   if (m.type() !== 'error') return
   const text = m.text()
   // 控制台只给「Failed to load resource: 403」，不带 URL；URL 由下面的 response 钩子单独记，
   // 因此这里若只看到 「Failed to load resource」 就交给 response 钩子去判定，不重复计入。
   if (/Failed to load resource/.test(text)) return
-  if (isExpected(text)) return
   findings.push({ page: current, kind: 'console.error', text: text.slice(0, 300) })
 })
 page.on('pageerror', (e) => findings.push({ page: current, kind: 'pageerror', text: String(e.message).slice(0, 300) }))
 page.on('requestfailed', (r) => {
   const text = `${r.method()} ${r.url().slice(0, 160)} — ${r.failure()?.errorText}`
-  if (isExpected(text)) return
   findings.push({ page: current, kind: 'requestfailed', text })
 })
 page.on('response', (r) => {
@@ -140,11 +125,15 @@ page.on('response', (r) => {
   const url = r.url()
   // 4xx/5xx 都要记 URL：控制台只给「Failed to load resource: 404」，不给 URL，等于没线索。
   if (s < 400) return
-  if (isExpected(url)) return
+  if (expectedResponse(r)) return
   findings.push({ page: current, kind: `http-${s}`, text: `${r.request().method()} ${url.slice(0, 160)}` })
 })
 
-const settle = () => new Promise((r) => setTimeout(r, 1600))
+async function settle() {
+  await page.waitForSelector('#main-content > *', { timeout: 15000 })
+  await page.waitForNetworkIdle({ idleTime: 300, timeout: 25000 })
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+}
 
 /** 轮询等待某个条件成立，超时返回 false（由调用方决定这是失败还是可容忍）。 */
 const waitFor = async (fn, timeout = 10000, step = 250) => {
@@ -177,9 +166,35 @@ async function overflowReport() {
 const shot = async (p, suffix = '') => {
   current = p.name + suffix
   const before = findings.length
-  await page.goto(BASE + p.path, { waitUntil: 'networkidle2', timeout: 45000 })
-  await settle()
-  await page.screenshot({ path: `${OUT}/${p.name}${suffix}.png`, fullPage: true })
+  try {
+    await page.goto(BASE + p.path, { waitUntil: 'domcontentloaded', timeout: 45000 })
+    await settle()
+    const target = new URL(p.path, BASE)
+    const actual = new URL(page.url())
+    const indexedRedirect = target.pathname === '/indexed' && actual.pathname === '/search' && actual.searchParams.get('mode') === 'indexed'
+    const valid = await page.evaluate(() => {
+      const main = document.querySelector('#main-content')
+      const heading = main.querySelector('h1,h2')?.innerText.trim()
+      return Boolean(heading && main.innerText.trim().length > heading.length && !main.querySelector('.loading, .notice.danger'))
+    })
+    if (target.pathname === '/portal' && target.searchParams.has('scholarId')) {
+      const brought = await page.evaluate(() => {
+        const link = document.querySelector('#claim-form .selected a[href^="/scholars/"]')
+        return link?.innerText.trim() && document.querySelector('#claim-scholar')?.value
+      })
+      if (brought !== target.searchParams.get('scholarId')) {
+        assertions.push({ page: current, kind: 'claim', text: '从学者档案进入时，未正确预填认领对象或显示学者姓名。' })
+      }
+    }
+    if (!valid || (actual.pathname !== target.pathname && !indexedRedirect)) {
+      assertions.push({ page: current, kind: 'content', text: `落地路径 ${actual.pathname}，正文完成渲染=${valid}` })
+    }
+    await page.screenshot({ path: join(OUT, `${current}.png`), fullPage: true })
+  } catch (error) {
+    assertions.push({ page: current, kind: 'screenshot', text: error.message.slice(0, 200) })
+    console.log(`FAIL ${current} 截图失败`)
+    return
+  }
   const added = findings.length - before
   const { over, culprits } = await overflowReport()
   const overflowNote = over > 1 ? `  横向溢出 ${over}px → ${culprits.join(' | ')}` : ''
@@ -187,31 +202,20 @@ const shot = async (p, suffix = '') => {
   if (over > 1) assertions.push({ page: p.name + suffix, kind: 'overflow', text: `${over}px ${culprits.join(' | ')}` })
 }
 
-/** 文本断言：把「页面上画出了什么」当作可检验的结果，而不是靠肉眼看截图。 */
-async function expectText(label, selector, mustInclude, pageName) {
-  const text = await page.evaluate((sel) => document.querySelector(sel)?.textContent?.trim() ?? '', selector)
-  const ok = mustInclude.every((needle) => text.includes(needle))
-  console.log(`${ok ? 'OK  ' : 'FAIL'} ${label}：${text.slice(0, 90).replace(/\s+/g, ' ')}`)
-  if (!ok) assertions.push({ page: pageName, kind: 'text', text: `${label} 期望包含 ${mustInclude.join(' / ')}，实际「${text.slice(0, 120)}」` })
-  return text
-}
-
-// 先登录：登录后的会话 cookie 留在同一个浏览器上下文里，后续受限页面直接复用
+// 直接访问受保护页面必须保留原目标。真实表单登录后核验会话，不保存已填口令的截图。
 await shot({ name: '00-login-form', path: '/login' })
-await page.type('#login-username', USER)
-await page.type('#login-password', PASS)
-await Promise.all([
-  page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {}),
-  page.click('button.btn.primary'),
-])
+await page.goto(`${BASE}/portal/account`, { waitUntil: 'domcontentloaded' })
 await settle()
-const after = await page.evaluate(() => location.pathname)
-console.log(`登录后落在：${after}`)
-if (after === '/login') {
-  const msg = await page.evaluate(() => document.querySelector('.notice.danger')?.textContent?.trim() || '(无错误文案)')
-  console.log(`登录未通过：${msg}`)
+const guarded = new URL(page.url())
+if (guarded.pathname !== '/login' || guarded.searchParams.get('redirect') !== '/portal/account') {
+  assertions.push({ page: '00-login-form', kind: 'auth', text: '账号设置未通过登录守卫保留回跳地址。' })
 }
-
+try {
+  await login(page, BASE, USER, PASS)
+  await settle()
+} catch (error) {
+  assertions.push({ page: '00-login-form', kind: 'auth', text: error.message })
+}
 for (const p of PAGES) await shot(p)
 
 // ------------------------------ 详情页内容断言 ------------------------------
@@ -222,44 +226,52 @@ console.log('\n=== 详情页内容断言 ===')
 current = '03-achievement'
 await page.goto(`${BASE}/achievements/${achievementId}`, { waitUntil: 'networkidle2' })
 await settle()
-// h1 只要求非空且不是「标识符兜底文案」；不检查具体措辞，避免断言与文案纠缠。
-const titleText = (await page.evaluate(() => document.querySelector('h1')?.textContent?.trim() ?? '')).trim()
-const titleOk = titleText.length > 10 && !titleText.startsWith('（来源未提供')
+const titleText = await page.evaluate(() => document.querySelector('#main-content h1')?.innerText.trim() ?? '')
+const titleOk = titleText && !/^(?:ach_|（来源未提供)/.test(titleText)
 console.log(`${titleOk ? 'OK  ' : 'FAIL'} 成果详情 · 主标题：${titleText.slice(0, 80)}`)
-if (!titleOk) assertions.push({ page: '03-achievement', kind: 'text', text: `主标题异常：「${titleText.slice(0, 80)}」` })
-const authorLine = await expectText(
-  '成果详情 · 署名行已渲染（不再是空 / 不出现）',
-  '.result-authors',
-  [''],
-  '03-achievement',
-)
-if (!authorLine) {
-  assertions.push({ page: '03-achievement', kind: 'text', text: '署名行整段缺失' })
-}
-await expectText('成果详情 · 参与关系面板标题含条数', '.panel-head h2', [''], '03-achievement')
-const contribTableRows = await page.$$eval('table.data tbody tr', (rows) => rows.length)
-console.log(`${contribTableRows > 0 ? 'OK  ' : 'FAIL'} 成果详情 · 参与关系表行数 = ${contribTableRows}`)
-if (contribTableRows === 0) {
-  assertions.push({ page: '03-achievement', kind: 'text', text: '参与关系表无行（后端返回了 contributors 却没画出来）' })
+if (!titleOk) assertions.push({ page: current, kind: 'text', text: '主标题为空或仅显示标识符。' })
+const contribution = await page.evaluate(() => {
+  const panel = [...document.querySelectorAll('#main-content h2')]
+    .find((el) => el.innerText.trim() === '参与关系')?.closest('.panel')
+  return {
+    authors: document.querySelector('[data-testid="author-list"] .cn-author-chip')?.innerText.trim(),
+    rows: panel?.querySelectorAll('table.data tbody tr').length ?? 0,
+  }
+})
+console.log(`${contribution.rows && contribution.authors ? 'OK  ' : 'FAIL'} 成果详情 · 署名及参与关系 ${contribution.rows} 行`)
+if (!contribution.authors || !contribution.rows) {
+  assertions.push({ page: current, kind: 'text', text: '未渲染署名或参与关系表。' })
 }
 // 引用面板（ADR-004）：文本由服务端生成，且**出处不进正文**。因此这里成对断言：
 //   ① 引用文本非空、且不含平台出处（出处混进正文会被粘进论文的参考文献表）；
 //   ② 页面别处确实显示了出处与生成时刻（可追溯性不能因此丢失）。
+// 旧版引用区域内嵌，新版使用挂载到 body 的原生弹窗，必须实际打开才能验读。
+if (!await page.$('#main-content [aria-label="引用格式"]')) {
+  const clicked = await page.evaluate(() => {
+    const button = [...document.querySelectorAll('#main-content button')].find((b) => b.innerText.trim() === '导出引用')
+    button?.click()
+    return Boolean(button)
+  })
+  if (clicked) {
+    await page.waitForSelector('dialog[open] [aria-label="引用格式"]', { visible: true, timeout: 5000 })
+    await page.screenshot({ path: join(OUT, '03b-citation.png') })
+  }
+}
 const citation = await page.evaluate(() => {
   const pres = [...document.querySelectorAll('pre.pre')]
   const texts = pres.map((p) => p.textContent ?? '').filter((t) => t.trim().length > 0)
   return {
     text: texts.find((t) => /\[[JPRZ]\]\.|@\w+\{|TY  - |\(\d{4}\)/.test(t)) ?? '',
-    pageText: document.body.innerText,
+    pageText: document.querySelector('pre.pre[aria-live]')?.closest('.panel, dialog[open]')?.innerText ?? '',
   }
 })
 const citationOk =
   citation.text.length > 0 &&
   !citation.text.includes('CognitaNexus') &&
-  citation.pageText.includes('CognitaNexus 学术成果分享平台')
+  citation.pageText.includes('CognitaNexus 学术成果分享平台') && /于\s*\d{4}-\d{2}-\d{2}/.test(citation.pageText)
 console.log(`${citationOk ? 'OK  ' : 'FAIL'} 成果详情 · 引用导出文本：${citation.text.slice(0, 110).replace(/\s+/g, ' ')}`)
 if (!citationOk) {
-  assertions.push({ page: '03-achievement', kind: 'text', text: '引用面板：正文应为空/含平台出处，或页面未显示出处与生成时刻' })
+  assertions.push({ page: '03-achievement', kind: 'text', text: '引用面板：正文为空或含平台出处，或页面未显示出处与生成时刻' })
 }
 
 current = '04-scholar'
@@ -454,7 +466,7 @@ for (let i = 0; i < Math.min(candidateCount, 40); i += 1) {
     return true
   }, i)
   if (!clicked) continue
-  await new Promise((r) => setTimeout(r, 2000))
+  await settle()
   previewTried += 1
   previewBadge = await page
     .$eval('#merge-preview .preview-head .badge', (e) => e.textContent.trim())
@@ -474,7 +486,7 @@ if (!previewRendered) {
   })
   // 面板没出来时后面的取值会抛「找不到选择器」，整段直接崩掉，连汇总都打不出来。
   // 这里提前收口：记一条断言、跳过后续明细，让脚本继续跑完键盘与窄屏两段。
-  await page.screenshot({ path: `${OUT}/14-merge-preview.png` })
+  await page.screenshot({ path: join(OUT, '14-merge-preview.png') })
   console.log('SKIP  合并影响预览明细：面板未渲染，见上一条断言')
 }
 
@@ -503,7 +515,7 @@ if (!sidesUsable) {
 }
 
 // 年份标签必须在两侧都出现：未知年份时字段若缺失，前端拿到 undefined 会渲染成空白。
-const yearsLabelled = previewSides.every((s) => /\d{4}|未知/.test(s.year))
+const yearsLabelled = previewSides.length === 2 && previewSides.every((s) => /\d{4}|未知/.test(s.year))
 console.log(`${yearsLabelled ? 'OK  ' : 'FAIL'} 年份标签：${previewSides.map((s) => s.year).join(' | ')}`)
 if (!yearsLabelled) {
   assertions.push({
@@ -516,7 +528,7 @@ if (!yearsLabelled) {
 const previewRows = await page.$$eval('#merge-preview .preview-table tbody tr', (els) =>
   els.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim())),
 )
-const rowsNumeric = previewRows.length === 4 && previewRows.every((cells) => cells.slice(1).every((c) => /^\d+$/.test(c)))
+const rowsNumeric = previewRows.length === 4 && previewRows.every((cells) => cells.length === 4 && cells.slice(1).every((c) => /^\d+$/.test(c)))
 console.log(
   `${rowsNumeric ? 'OK  ' : 'FAIL'} 后果三列（${previewRows.length} 行）：${previewRows.map((c) => c.slice(1).join('/')).join(' · ')}`,
 )
@@ -562,14 +574,9 @@ if (!candidateEffectOk) {
   })
 }
 
-await page.screenshot({ path: `${OUT}/14-merge-preview.png` })
+await page.screenshot({ path: join(OUT, '14-merge-preview.png') })
 
-// 反证阻力：清掉预览后直接点「执行合并」必须被拒。这一步在最后做，且必须先清除预览——
-// 否则会真的执行一次合并。
-//
-// 注意「合并依据」是必填的，而 previewFromCandidate 只填两个标识、不填依据。所以要把依据补上：
-// 不补的话会先撞上「三个字段都不能为空」，测出来的就不再是「必须先生成预览」这道门了（这是本
-// 脚本第一版的实际结果，断言报红但代码是对的）。
+// 仅在离线且已清除预览后验证前端拦截。同时拒绝任何写请求，避免页面逻辑回归时真的合并实体。
 const filled = await page.evaluate(() => {
   const reason = document.querySelector('#merge-reason')
   if (!reason) return null
@@ -595,13 +602,31 @@ await page.evaluate(() => {
 })
 await new Promise((r) => setTimeout(r, 400))
 const previewGone = await page.$$eval('#merge-preview', (els) => els.length === 0)
-const submitWithoutPreview = await page.evaluate(() => {
-  const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '执行合并')
-  if (!button) return 'NO_BUTTON'
-  button.click()
-  return 'CLICKED'
-})
-await new Promise((r) => setTimeout(r, 900))
+let submitWithoutPreview = '未满足安全检查'
+if (previewRendered && previewGone && filled?.survivor && filled?.merged) {
+  await page.setRequestInterception(true)
+  const denyWrites = (request) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return request.continue()
+    return request.abort('blockedbyclient')
+  }
+  page.on('request', denyWrites)
+  await page.setOfflineMode(true)
+  try {
+    submitWithoutPreview = await page.evaluate(() => {
+      if (navigator.onLine || document.querySelector('#merge-preview')) return 'UNSAFE'
+      const button = [...document.querySelectorAll('#main-content button')].find((b) => b.textContent.trim() === '执行合并')
+      if (!button) return 'NO_BUTTON'
+      button.click()
+      return 'CLICKED'
+    })
+    await waitFor(() => page.evaluate(() => [...document.querySelectorAll('.notice.danger')]
+      .some((el) => el.innerText.includes('请先对当前这一对实体生成影响预览'))), 2000)
+  } finally {
+    await page.setOfflineMode(false)
+    await page.setRequestInterception(false)
+    page.off('request', denyWrites)
+  }
+}
 const gateMessages = await page.$$eval('.notice.danger', (els) =>
   els.filter((e) => !e.closest('#merge-preview')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
 )
@@ -657,32 +682,35 @@ const record = (ok, label, detail, pageName) => {
 current = '15-contributions'
 await page.goto(`${BASE}/portal/contributions`, { waitUntil: 'networkidle2' })
 await settle()
-const contrib = await page.evaluate(() => {
-  const text = document.body.textContent ?? ''
+const contrib = await page.evaluate(async () => {
+  const main = document.querySelector('#main-content')
+  const selected = main.querySelector('#portal-pick')?.value
+  const rows = [...main.querySelectorAll('[data-contribution-id]')]
+  const expected = selected
+    ? await fetch(`/core/api/v1/account/contributions?scholarId=${encodeURIComponent(selected)}&limit=50`)
+      .then((r) => r.json()).then((body) => body.data)
+    : []
+  const actionsMatch = Array.isArray(expected) && expected.length === rows.length && expected.every((item) => {
+    const row = rows.find((el) => el.dataset.contributionId === item.contributionId)
+    if (!row) return false
+    const buttons = [...row.querySelectorAll('button[data-action]')].map((btn) => btn.dataset.action).sort()
+    return JSON.stringify(buttons) === JSON.stringify([...(item.availableActions || [])].sort())
+  })
   return {
-    h1: document.querySelector('h1')?.textContent?.trim() ?? '',
-    hasPicker: Boolean(document.querySelector('#portal-pick')),
-    noPortalHint: text.includes('没有生效的学者门户'),
-    rows: document.querySelectorAll('table.data tbody tr').length,
-    noRelationHint: text.includes('暂时没有参与关系'),
-    actionButtons: [...document.querySelectorAll('button')]
-      .map((b) => b.textContent.trim())
-      .filter((t) => t.includes('确认是我的成果') || t.includes('提出异议')),
+    h1: main.querySelector('h1')?.innerText.trim(),
+    noPortal: main.innerText.includes('没有生效的学者门户') && Boolean(main.querySelector('a[href="/portal"]')),
+    selected, rows: rows.length, actionsMatch,
+    noRelations: main.innerText.includes('暂时没有参与关系'),
   }
 })
 record(contrib.h1 === '我的成果', '我的成果 · 标题', contrib.h1 || '(空)', current)
-record(
-  contrib.hasPicker || contrib.noPortalHint,
-  '我的成果 · 有门户时给出选择器 / 无门户时说明原因',
-  `选择器=${contrib.hasPicker} 空态说明=${contrib.noPortalHint}`,
-  current,
-)
-record(
-  contrib.rows > 0 ? contrib.actionButtons.length > 0 || true : contrib.noRelationHint,
-  '我的成果 · 关系表有行或给出空态说明',
-  `行数=${contrib.rows} 动作按钮=${contrib.actionButtons.join('/') || '(无)'} 空态说明=${contrib.noRelationHint}`,
-  current,
-)
+record(Boolean(contrib.selected || contrib.noPortal), '我的成果 · 门户选择器或认领入口', `无授权=${contrib.noPortal}`, current)
+if (!contrib.selected) {
+  record(contrib.rows === 0, '我的成果 · 无授权不显示参与关系', `行数=${contrib.rows}`, current)
+} else {
+  record(contrib.actionsMatch && (contrib.rows > 0 || contrib.noRelations),
+    '我的成果 · 列表与可执行动作符合服务端授权', `行数=${contrib.rows} 操作一致=${contrib.actionsMatch}`, current)
+}
 
 current = '16-relations'
 await page.goto(`${BASE}/review/relations`, { waitUntil: 'networkidle2' })
@@ -711,7 +739,7 @@ await page.goto(`${BASE}/no-such-route-at-all`, { waitUntil: 'networkidle2' })
 await settle()
 const nf = await page.evaluate(() => ({
   h1: document.querySelector('h1')?.textContent?.trim() ?? '',
-  back: [...document.querySelectorAll('a')].some((a) => (a.textContent ?? '').includes('回到总览')),
+  back: Boolean(document.querySelector('#main-content a[href="/"]')),
 }))
 record(nf.h1 === '页面不存在', '未知路径 · 命中兜底页', nf.h1 || '(空)', current)
 record(nf.back, '未知路径 · 给出返回入口', String(nf.back), current)
@@ -728,7 +756,7 @@ const readSearch = () =>
     const hit = /命中\s*([\d,]+)\s*项/.exec(text)
     return {
       total: hit ? Number(hit[1].replace(/,/g, '')) : 0,
-      firstId: document.querySelector('.result-item .result-links .mono')?.textContent?.trim() ?? '',
+      firstId: document.querySelector('.result-item .result-title a')?.getAttribute('href') ?? '',
       pageInfo: document.querySelector('.pager .page-info')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
       applied:
         [...document.querySelectorAll('.tiny.dim')]
@@ -745,7 +773,7 @@ const loaded = await waitFor(async () => (await readSearch()).total > 0, 15000)
 const base = await readSearch()
 record(loaded && base.total > 0, '不带条件的检索有结果', `命中 ${base.total} 项`, current)
 
-await page.type('input[type=search]', 'graph')
+await page.type('#main-content input[type=search]', Q)
 // 这里不能用 waitForNavigation 等结果：SPA 的检索是 pushState 改地址栏 + 拉数据，不产生
 // 一次真正的页面导航，等它只会白等 20 秒后超时。改为按键后按渲染时间等。
 await page.keyboard.press('Enter')
@@ -763,7 +791,7 @@ record(
   current,
 )
 const searchUrl = await page.evaluate(() => location.search)
-record(searchUrl.includes('q=graph'), '关键词写进地址栏（可分享、可回退）', searchUrl || '(无查询串)', current)
+record(new URLSearchParams(searchUrl).get('q') === Q, '关键词写进地址栏（可分享、可回退）', searchUrl || '(无查询串)', current)
 
 // 翻页：换页必须换内容。只比 pageInfo 不看内容的话，「翻页按钮改了页码但数据没动」会漏过去。
 const nextClicked = await page.evaluate(() => {
@@ -773,9 +801,9 @@ const nextClicked = await page.evaluate(() => {
   return true
 })
 if (nextClicked) {
-  await new Promise((r) => setTimeout(r, 1800))
+  await settle()
   const paged = await readSearch()
-  record(paged.pageInfo.includes('第 2 页'), '下一页 → 第 2 页', paged.pageInfo, current)
+  record(/第\s*2\s*页/.test(paged.pageInfo) && new URL(page.url()).searchParams.get('page') === '2', '下一页 → 第 2 页', paged.pageInfo, current)
   record(
     paged.firstId && paged.firstId !== narrowed.firstId,
     '第 2 页换了内容（不是同一批数据重排）',
@@ -786,20 +814,30 @@ if (nextClicked) {
   record(false, '下一页按钮可用', '按钮不存在或已禁用，翻页交互未验证', current)
 }
 
-// 筛选：展开 → 填年份区间 → 应用。已应用提示必须写出这条条件，否则用户无法确认自己筛没筛。
-await page.evaluate(() => {
-  const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes('筛选条件'))
-  if (b) b.click()
-})
-await new Promise((r) => setTimeout(r, 400))
-await page.type('#yf', '2020')
-await page.type('#yt', '2024')
-await page.evaluate(() => {
-  const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '应用筛选')
-  if (b) b.click()
-})
-await new Promise((r) => setTimeout(r, 1800))
-await waitFor(async () => (await readSearch()).applied.includes('2020'), 15000)
+// 新版双层检索框将年份独立显示，旧版与其余条件共用筛选面板。
+const composer = await page.$('#main-content .cn-composer-submit')
+if (composer) {
+  await page.click('#main-content .cn-composer-options button[aria-expanded]')
+  const years = await page.$$('#main-content .cn-composer-years input')
+  if (years.length !== 2) throw new Error('检索框缺少年份范围')
+  await years[0].type('2020')
+  await years[1].type('2024')
+  await page.click('#main-content .cn-composer-submit')
+} else {
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll('#main-content button')].find((el) => el.innerText.includes('筛选条件'))
+    b?.click()
+  })
+  await page.type('#yf', '2020')
+  await page.type('#yt', '2024')
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll('#main-content button')].find((el) => el.innerText.trim() === '应用筛选')
+    b?.click()
+  })
+}
+await settle()
+const range = new URL(page.url()).searchParams
+record(range.get('yearFrom') === '2020' && range.get('yearTo') === '2024', '年份筛选保留在地址栏', range.toString(), current)
 const filtered = await readSearch()
 record(
   filtered.applied.includes('2020') && filtered.applied.includes('2024'),
@@ -814,12 +852,12 @@ await page.evaluate(() => {
   const a = document.querySelector('.result-title a')
   if (a) a.click()
 })
-await new Promise((r) => setTimeout(r, 2200))
+await settle()
 const detail = await page.evaluate(() => ({
   path: location.pathname,
   h1: document.querySelector('h1')?.textContent?.trim() ?? '',
 }))
-record(detail.path.startsWith('/achievements/'), '点结果标题跳到成果详情', detail.path, current)
+record(detail.path.startsWith('/achievements/') && filtered.firstId === detail.path, '点结果标题跳到成果详情', detail.path, current)
 // 长度阈值不能用「>10」：真实标题里有 GraphAD 这种 7 个字符的，短不等于错。真正要排除的
 // 是「标题没取到、拿标识符顶上」这一种，所以只判非空且不是 ach_ 开头。
 record(
@@ -842,10 +880,10 @@ if (scholarId) {
     const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '加载网络')
     if (b) b.click()
   })
-  await new Promise((r) => setTimeout(r, 2500))
+  await settle()
   const net = await page.evaluate(() => {
     const text = document.body.textContent ?? ''
-    const m = /子图：\s*([\d,]+)\s*位学者\s*·\s*([\d,]+)\s*条合作关系/.exec(text)
+    const m = /([\d,]+)\s*位学者\s*·\s*([\d,]+)\s*条(?:合作关系|边)/.exec(text)
     return {
       raw: m ? m[0].replace(/\s+/g, ' ').trim() : '',
       scholars: m ? Number(m[1].replace(/,/g, '')) : 0,
@@ -861,16 +899,11 @@ if (scholarId) {
 // ------------------------------ 窄屏核验 ------------------------------
 console.log('\n=== 窄屏适配（检查横向溢出） ===')
 for (const v of NARROW) {
-  await page.setViewport({ width: v.width, height: v.height })
+  await page.setViewport({ width: v.width, height: v.height, deviceScaleFactor: 2 })
   for (const p of NARROW_PAGES) {
-    if (p.auth) {
-      // 窄屏轮次沿用同一浏览器上下文，登录 cookie 还在，直接访问即可
-    }
-    await shot({ name: `n-${p.name}`, path: p.path }, `-${v.tag}`)
+    await shot({ ...p, name: `n-${p.name}` }, `-${v.tag}`)
   }
 }
-await page.setViewport({ width: 1440, height: 1000 })
-
 await browser.close()
 
 console.log('\n=== 各页汇总 ===')
@@ -889,6 +922,6 @@ console.log('\n=== 断言汇总 ===')
 if (assertions.length === 0) console.log('全部内容断言与窄屏检查通过。')
 for (const a of assertions) console.log(`  ✗ [${a.page}] ${a.kind}  ${a.text}`)
 
-writeFileSync(`${OUT}/findings.json`, JSON.stringify({ findings, assertions }, null, 2))
+writeFileSync(join(OUT, 'findings.json'), JSON.stringify({ findings, assertions }, null, 2))
 console.log(`\n截图目录：${OUT}`)
-process.exit(assertions.length === 0 ? 0 : 1)
+process.exitCode = assertions.length || findings.length ? 1 : 0

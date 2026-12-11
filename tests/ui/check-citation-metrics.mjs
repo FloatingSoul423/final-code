@@ -14,30 +14,20 @@
 // 前置：整栈已启动（含前端 dev server）。
 // 用法（在 tests/ui 下）：node check-citation-metrics.mjs
 // 可覆盖：CN_CHROME、CN_WEB、CN_CORE、CN_PSQL。
-import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+import { sampleId, chromePath, expectedResponse } from './browser.js'
+
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const CORE = process.env.CN_CORE || 'http://127.0.0.1:8081'
-const PSQL = process.env.CN_PSQL || 'D:/dev-tools/pgsql/bin/psql.exe'
 const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
 
 const results = []
 function check(name, ok, detail = '') {
   results.push({ name, ok: !!ok })
   console.log((ok ? '  PASS  ' : '  FAIL  ') + name + (detail ? '  -> ' + detail : ''))
-}
-
-function psql(sql) {
-  const out = execFileSync(
-    PSQL,
-    ['-h', '127.0.0.1', '-p', '5432', '-U', 'core_app', '-d', 'core_db', '-At', '-F', '\t', '-c', sql],
-    { env: { ...process.env, PGPASSWORD: 'cn_core_app_dev', PGCLIENTENCODING: 'UTF8' }, encoding: 'utf8' },
-  )
-  return out.split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
 const QUALIFIED = "c.relation_state IN ('AUTO','SELF_CONFIRMED')"
@@ -47,8 +37,8 @@ const PUBLIC_WORK =
 mkdirSync(OUT, { recursive: true })
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 })
 const page = await browser.newPage()
@@ -61,6 +51,9 @@ page.on('console', (msg) => {
   errors.push('console: ' + msg.text())
 })
 page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
+page.on('response', (r) => {
+  if (r.status() >= 400 && !expectedResponse(r)) errors.push('HTTP ' + r.status() + ' ' + r.url())
+})
 
 /** 直接打 core：不走前端，拿到「服务端说的」作为比对基准。 */
 async function api(path) {
@@ -69,22 +62,17 @@ async function api(path) {
 }
 
 // ---- 1. 引用量最高的学者：数字与图 ----
-const topRows = psql(`
+const topId = sampleId('CN_CITED_SCHOLAR', `
   SELECT c.scholar_id
   FROM core_contribution c
   JOIN core_achievement a ON a.id=c.achievement_id
   LEFT JOIN core_paper p ON p.achievement_id=a.id
   WHERE ${QUALIFIED} AND ${PUBLIC_WORK}
   GROUP BY c.scholar_id
-  ORDER BY coalesce(sum(p.citation_count),0) DESC
+  HAVING count(p.citation_count) > 0
+  ORDER BY sum(p.citation_count) DESC, c.scholar_id
   LIMIT 1`)
-const topId = topRows[0]
-
-if (!topId) {
-  console.log('库里没有样本，跳过')
-  await browser.close()
-  process.exit(0)
-}
+if (!topId) throw new Error('请准备有引用量的学者样本或设置 CN_CITED_SCHOLAR。')
 
 const detail = await api('/api/v1/public/scholars/' + topId)
 const citations = detail.body?.data?.metrics?.citations ?? {}
@@ -120,6 +108,7 @@ check(
   `${kpi[2]} vs ${citations.maxWorkCitations}`,
 )
 
+check('未提供引用量的论文数与接口一致', kpi[3] === String(citations.worksPaperMissingCitation ?? 0))
 const bars = await page.$$eval('.citation-trend svg rect', (nodes) =>
   nodes.map((n) => n.querySelector('title')?.textContent || ''),
 )
@@ -150,7 +139,7 @@ check(
 await page.screenshot({ path: OUT + 'citation-metrics.png', fullPage: false })
 
 // ---- 2. 无引用量数据的学者：空态而不是 0 ----
-const emptyId = psql(`
+const emptyId = sampleId('CN_UNCITED_SCHOLAR', `
   SELECT c.scholar_id
   FROM core_contribution c
   JOIN core_achievement a ON a.id=c.achievement_id
@@ -158,7 +147,7 @@ const emptyId = psql(`
   WHERE ${QUALIFIED} AND ${PUBLIC_WORK}
   GROUP BY c.scholar_id
   HAVING count(p.citation_count)=0
-  LIMIT 1`)[0]
+  LIMIT 1`)
 
 if (emptyId) {
   await page.goto(BASE + '/scholars/' + emptyId, { waitUntil: 'networkidle2', timeout: 60000 })
@@ -172,7 +161,7 @@ if (emptyId) {
   const emptyKpi = await page.$$('.citation-kpi')
   check('无数据时不显示 KPI 数字（避免「0」被当成篇均）', emptyKpi.length === 0, emptyKpi.length)
 } else {
-  console.log('  SKIP  库中没有无引用量数据的学者样本')
+  check('存在无引用量学者样本', false, '请设置 CN_UNCITED_SCHOLAR')
 }
 
 check('全程无页面异常', errors.length === 0, errors.slice(0, 3).join(' | '))

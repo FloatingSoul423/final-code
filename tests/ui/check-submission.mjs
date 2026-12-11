@@ -1,261 +1,208 @@
-// 成果自助提交的浏览器级验证：作者填表提交 → 审核人裁决 → 作者看到结论。
-//
-// 为什么必须用浏览器：这条链路的每一个失败点都在「人看得见的地方」——
-// 表单能不能提交、队列里能不能一眼看出该不该批、驳回没写原因时会不会被拦、
-// 裁决后作者能否看到「通过」与可点开的成果。接口全绿而页面空白，是这类功能最常见的状况。
-//
-// 六条断言：
-//   1. 作者能在页面上提交，并立刻在「我的提交」里看到「待审核」——不是提交完什么反馈都没有；
-//   2. 提交件在审核前不会出现在「待审队列」之外的任何公开入口（检索页搜不到）；
-//   3. 审核端驳回时不写原因会被前端拦住（错误提示可见），不会把一条无原因驳回发出去；
-//   4. 写原因批准后，队列里的这一条消失；
-//   5. 作者侧状态变成「已通过并建档」，并给出可点开的成果链接；
-//   6. 全程无控制台异常。
-//
-// 前置：整栈已启动（含前端 dev server）。
-// 副作用：创建一个自检账号、一条提交、一条成果（题名带随机后缀）。
-// 用法（在 tests/ui 下）：node check-submission.mjs
-// 可覆盖：CN_CHROME、CN_WEB、CN_ADMIN_USER、CN_ADMIN_PASS、CN_SHOTS。
+// 真实浏览器巡检会注册临时账号、提交一篇带唯一标记的论文，并批准这条提交。
+// 默认只在本地运行。指定独立的远程测试环境时需设置 CN_ALLOW_REMOTE_WRITES=1。
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
+import { adminPassword, chromePath, expectedResponse, isLocal, login, logout } from './browser.js'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
-const ADMIN_USER = process.env.CN_ADMIN_USER || 'cnadmin'
-const ADMIN_PASS = process.env.CN_ADMIN_PASS || 'cn-admin-Dev-2026'
-const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
-
-const results = []
-function check(name, ok, detail = '') {
-  results.push({ name, ok: !!ok })
-  console.log((ok ? '  PASS  ' : '  FAIL  ') + name + (detail ? '  -> ' + detail : ''))
+const base = (process.env.CN_WEB || 'http://127.0.0.1:5173').replace(/\/+$/, '')
+const origin = new URL(base).origin
+if (!isLocal(base) && process.env.CN_ALLOW_REMOTE_WRITES !== '1') {
+  throw new Error('成果巡检需要写入测试数据。远程测试环境须显式设置 CN_ALLOW_REMOTE_WRITES=1。')
 }
+const admin = process.env.CN_ADMIN_USER || 'cnadmin'
+const adminPass = adminPassword(base)
+const out = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
+mkdirSync(out, { recursive: true })
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const stamp = randomUUID().replaceAll('-', '').slice(0, 16)
+const username = 'uisub' + stamp
+const password = 'UiSub9-' + randomUUID()
+const title = '界面自检论文 ' + stamp
+const reason = '界面自检材料已核对 ' + stamp
+const submitPath = '/core/api/v1/account/submissions'
+const searchPath = '/query/api/v1/public/search/achievements?q=' + encodeURIComponent(stamp) + '&size=5'
+const errors = []
+let passed = 0
+let submissionCount = 0
+let decisionCount = 0
+let allowedDecision = ''
+
+function check(name, ok) {
+  if (!ok) throw new Error(name)
+  passed++
+  console.log('  PASS  ' + name)
+}
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
-  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  executablePath: chromePath, headless: true, args: ['--disable-dev-shm-usage'],
 })
-const page = await browser.newPage()
-await page.setViewport({ width: 1440, height: 1200 })
 
-const EXPECTED = [/\/core\/api\/v1\/auth\/me$/, /\/core\/internal\/v1\//]
-const isExpected = (text) => EXPECTED.some((re) => re.test(text))
-const errors = []
-page.on('console', (msg) => {
-  if (msg.type() !== 'error') return
-  if (/Failed to load resource/.test(msg.text())) return
-  if (!isExpected(msg.text())) errors.push('console: ' + msg.text())
-})
-page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
-
-mkdirSync(OUT, { recursive: true })
-
-async function api(path, { method = 'GET', body } = {}) {
-  return page.evaluate(
-    async (path, method, body) => {
-      let token = ''
-      if (method !== 'GET') {
-        await fetch('/core/api/v1/auth/csrf', { credentials: 'same-origin' })
-        const match = document.cookie
-          .split(';')
-          .map((part) => part.trim())
-          .find((part) => part.startsWith('XSRF-TOKEN='))
-        token = match ? decodeURIComponent(match.slice('XSRF-TOKEN='.length)) : ''
-      }
-      const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } }
-      if (token) init.headers['X-XSRF-TOKEN'] = token
-      if (body !== undefined) {
-        init.headers['Content-Type'] = 'application/json'
-        init.body = JSON.stringify(body)
-      }
-      const response = await fetch(path, init)
-      const text = await response.text()
-      let payload = {}
-      try {
-        payload = text ? JSON.parse(text) : {}
-      } catch {
-        payload = { raw: text.slice(0, 120) }
-      }
-      return { status: response.status, payload }
-    },
-    path,
-    method,
-    body,
-  )
-}
-
-async function login(username, password) {
-  await page.goto(BASE + '/login', { waitUntil: 'networkidle2', timeout: 60000 })
-  await page.waitForSelector('#login-username', { timeout: 20000 })
-  await page.$eval('#login-username', (el) => (el.value = ''))
-  await page.$eval('#login-password', (el) => (el.value = ''))
-  await page.type('#login-username', username)
-  await page.type('#login-password', password)
-  await Promise.all([
-    page.waitForFunction(() => !location.pathname.startsWith('/login'), { timeout: 30000 }).catch(() => null),
-    page.click('form button[type=submit]'),
-  ])
-  await sleep(400)
-  return !page.url().includes('/login')
-}
-
-async function logout() {
-  await page.evaluate(() => {
-    const target = Array.from(document.querySelectorAll('button')).find(
-      (b) => b.textContent.trim() === '退出',
-    )
-    if (target) target.click()
+try {
+  const page = await browser.newPage()
+  await page.setViewport({ width: 1440, height: 1100 })
+  page.setDefaultTimeout(20000)
+  page.on('pageerror', err => errors.push(err.message))
+  page.on('console', msg => {
+    // 资源响应按下方 URL 和状态码精确核对，避免把匿名 me 的 401 记两遍。
+    if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) {
+      errors.push(msg.text())
+    }
   })
-  await sleep(600)
-}
+  page.on('response', response => {
+    if (response.status() >= 400 && !expectedResponse(response)) {
+      errors.push('HTTP ' + response.status() + ' ' + new URL(response.url()).pathname)
+    }
+  })
+  page.on('requestfailed', request => {
+    const failure = request.failure()?.errorText
+    if (failure !== 'net::ERR_ABORTED') errors.push(failure + ' ' + new URL(request.url()).pathname)
+  })
 
-await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 60000 })
+  // 双重隔离：按后端返回的 ID 定位审核表单，且仅放行本轮创建的提交及其首次批准。
+  // 若页面回归导致误点其他卡片，写请求必须在到达服务端前被拦下。
+  await page.setRequestInterception(true)
+  page.on('request', request => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return request.continue()
+    const url = new URL(request.url())
+    const path = url.pathname
+    if (url.origin === origin && request.method() === 'POST') {
+      if (/^\/core\/api\/v1\/auth\/(login|logout|register)$/.test(path)) return request.continue()
+      let body
+      try { body = JSON.parse(request.postData() || '{}') } catch { /* 非 JSON 的写入一律拦截 */ }
+      if (path === submitPath && ++submissionCount === 1 && body?.type === 'PAPER' && body.title === title) {
+        return request.continue()
+      }
+      if (path === allowedDecision && ++decisionCount === 1 && body?.decision === 'APPROVE' && body.reason === reason) {
+        return request.continue()
+      }
+    }
+    errors.push('已拦截非预期写入 ' + path)
+    return request.abort('blockedbyclient')
+  })
 
-const stamp = Date.now().toString(36)
-const username = 'uisub' + stamp
-const password = 'UiSub-' + stamp + '-2026'
-const title = '界面自检提交的论文 ' + stamp
+  async function go(path, selector) {
+    await page.goto(base + path, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    if (new URL(page.url()).origin !== origin) throw new Error('巡检页面跳转到其他站点')
+    await page.waitForSelector(selector, { visible: true })
+  }
 
-const registered = await api('/core/api/v1/auth/register', {
-  method: 'POST',
-  body: { username, password, displayName: '提交自检 ' + stamp },
-})
-check('注册自检账号', registered.status === 200 || registered.status === 201, registered.status)
+  async function postFromUi(path, action) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST'),
+      action(),
+    ])
+    const payload = await response.json()
+    if (!response.ok() || payload.code !== 'OK') {
+      throw new Error(path + ' HTTP ' + response.status() + ' ' + payload.code)
+    }
+    return payload.data
+  }
 
-const loggedIn = await login(username, password)
-check('自检账号可登录', loggedIn, page.url())
+  // 先确认公开检索可用且没有重名数据，避免只启动了前端时留下无法完成审批的测试记录。
+  const baseline = await fetch(base + searchPath, { signal: AbortSignal.timeout(15000), redirect: 'error' })
+  check('公开检索已就绪且本次标记唯一', baseline.ok && (await baseline.json()).data?.total === 0)
+  await go('/register', '#reg-username')
+  await page.type('#reg-username', username)
+  await page.type('#reg-display', '提交自检 ' + stamp)
+  await page.type('#reg-password', password)
+  await page.type('#reg-password2', password)
+  const account = await postFromUi('/core/api/v1/auth/register', () => page.keyboard.press('Enter'))
+  check('回车注册独立巡检账号', !!account.accountId)
+  await login(page, base, username, password)
+  await go('/portal/submissions', '#sub-title')
+  await page.type('#sub-title', title)
+  await page.type('#sub-venue', '界面自检期刊')
+  await page.type('#sub-year', '2023')
 
-// ---- 1. 在页面上提交 ----
-await page.goto(BASE + '/portal/submissions', { waitUntil: 'networkidle2', timeout: 60000 })
-await page.waitForSelector('#sub-title', { timeout: 20000 })
-await page.type('#sub-title', title)
-await page.type('#sub-venue', '界面自检期刊')
-await page.type('#sub-year', '2023')
-const submitButton = await page.$('button.btn.primary')
-await submitButton.click()
-await page
-  .waitForFunction((text) => document.body.innerText.includes(text), { timeout: 20000 }, '已提交，待审核')
-  .catch(() => null)
-const afterSubmit = await page.evaluate(() => document.body.innerText)
-check('页面给出「已提交，待审核」的反馈', afterSubmit.includes('已提交，待审核'))
-check('我的提交列表里出现该条并标为待审核', afterSubmit.includes(title) && afterSubmit.includes('待审核'))
+  const extraFields = [['PATENT', 'applicationNo'], ['PROJECT', 'projectNo'], ['AWARD', 'awardName']]
+  for (const [kind, field] of extraFields) {
+    await page.click('#sub-type-' + kind)
+    await page.waitForSelector('#sub-' + field, { visible: true })
+    check(kind + ' 显示独立草稿，未提供论文提交入口', await page.evaluate(() =>
+      !document.querySelector('#sub-title').value && !document.querySelector('#sub-submit') &&
+      !document.querySelector('#sub-doi') && !!document.querySelector('#sub-draft-download'),
+    ))
+    await page.type('#sub-' + field, kind + '-' + stamp)
+  }
+  for (const [kind, field] of extraFields) {
+    await page.click('#sub-type-' + kind)
+    check(kind + ' 切换后保留原字段', await page.$eval('#sub-' + field, el => el.value) === kind + '-' + stamp)
+  }
+  await page.click('#sub-type-PAPER')
+  await page.waitForSelector('#sub-submit:enabled')
+  check('论文草稿保持完整，切换类型未写入后台', submissionCount === 0 &&
+    await page.$eval('#sub-title', el => el.value) === title && await page.$eval('#sub-year', el => el.value) === '2023')
 
-// ---- 2. 审核前公开入口搜不到 ----
-const publicSearch = await page.evaluate(async (keyword) => {
-  const response = await fetch('/query/api/v1/public/search/achievements?q=' + encodeURIComponent(keyword) + '&size=5')
-  const body = await response.json()
-  return (body.data || {}).total ?? -1
-}, title)
-check('未审核的提交在公开检索里不出现', publicSearch === 0, publicSearch)
+  const submitted = await postFromUi(submitPath, () => page.click('#sub-submit'))
+  check('仅提交本次论文', submissionCount === 1 && /^sub_[a-zA-Z0-9_-]+$/.test(submitted.id) &&
+    submitted.title === title && submitted.type === 'PAPER' && submitted.status === 'SUBMITTED')
+  const row = '#submission-history tr[data-submission-id="' + submitted.id + '"]'
+  await page.waitForSelector(row + '[data-status="SUBMITTED"]')
+  check('提交后立即反馈待审核', await page.$eval('#sub-note', el => el.innerText.includes('已提交，待审核')))
+  check('本条记录显示正确题名和待审核状态', await page.$eval(row, (el, expected) =>
+    el.innerText.includes(expected) && el.innerText.includes('待审核') && !el.querySelector('a'), title))
 
-// ---- 3. 审核端：无原因驳回被拦 ----
-await logout()
-await login(ADMIN_USER, ADMIN_PASS)
-await page.goto(BASE + '/governance/submissions', { waitUntil: 'networkidle2', timeout: 60000 })
-await page.waitForSelector('h1', { timeout: 20000 })
+  const hidden = await page.evaluate(async path => {
+    const response = await fetch(path, { cache: 'no-store' })
+    const result = await response.json()
+    return response.ok && result.code === 'OK' && result.data?.total === 0 && result.data?.items?.length === 0
+  }, searchPath)
+  check('未审论文的唯一标记在公开检索中没有匹配项', hidden)
 
-const foundRow = await page
-  .waitForFunction((text) => document.body.innerText.includes(text), { timeout: 20000 }, title)
-  .then(() => true)
-  .catch(() => false)
-check('审核队列里能看到这条提交', foundRow)
+  await logout(page)
+  await login(page, base, admin, adminPass)
+  const input = '#reason-' + submitted.id
+  await go('/governance/submissions', input)
+  async function clickDecision(label) {
+    await page.$eval(input, (field, expected, text) => {
+      const article = field.closest('article')
+      if (article?.querySelector('h2')?.textContent.trim() !== expected) throw new Error('提交编号与题名不匹配')
+      const matches = [...article.querySelectorAll('button')].filter(button => button.textContent.trim() === text)
+      if (matches.length !== 1 || matches[0].disabled) throw new Error('找不到唯一可用的审核按钮 ' + text)
+      matches[0].click()
+    }, title, label)
+  }
+  await clickDecision('驳回')
+  await page.waitForFunction(() => document.querySelector('main')?.innerText.includes('必须写明原因'))
+  check('空理由驳回被前端阻止，本条仍在队列', !errors.length && !!(await page.$(input)))
+  await page.type(input, reason)
+  allowedDecision = '/core/api/v1/admin/core/submissions/' + submitted.id + '/decision'
+  const result = await postFromUi(allowedDecision, () => clickDecision('批准并建档'))
+  allowedDecision = ''
+  check('审批请求和建档结果均指向本次提交', decisionCount === 1 && result.status === 'APPROVED' && !!result.achievementId)
+  await page.waitForSelector(input, { hidden: true })
+  check('已批准的条目离开待审队列，页面显示建档编号', await page.evaluate(id => {
+    const text = document.querySelector('main').innerText
+    return text.includes('已通过并建档') && text.includes(id)
+  }, result.achievementId))
 
-/**
- * 只在「包含本次题名的那张卡片」里找按钮。
- *
- * 队列里会有多条待审记录（历史自检留下的、别人提交的），按整页第一个按钮去点，
- * 点到的一定是最旧那条——而且脚本还会「成功地」把别人的提交批掉。
- */
-const panelIndex = await page.evaluate(
-  (text) => Array.from(document.querySelectorAll('article.panel')).findIndex((p) => p.innerText.includes(text)),
-  title,
-)
-check('队列里定位到本次提交的卡片', panelIndex >= 0, panelIndex)
-
-async function clickInPanel(label) {
-  return page.evaluate(
-    (index, label) => {
-      const panel = document.querySelectorAll('article.panel')[index]
-      if (!panel) return false
-      const target = Array.from(panel.querySelectorAll('button')).find(
-        (b) => b.textContent.trim() === label,
-      )
-      if (!target) return false
-      target.click()
-      return true
-    },
-    panelIndex,
-    label,
-  )
-}
-
-async function typeInPanel(index, text) {
-  const selector = `article.panel:nth-of-type(${index + 1}) textarea`
-  const handle = await page.$(selector)
-  if (!handle) return false
-  await handle.type(text)
-  return true
-}
-
-const clickedReject = await clickInPanel('驳回')
-check('找到「驳回」按钮', clickedReject)
-await sleep(500)
-const afterReject = await page.evaluate(() => document.body.innerText)
-check(
-  '没写原因就驳回会被拦住并说明为什么',
-  afterReject.includes('必须写明原因'),
-  afterReject.includes('必须写明原因') ? '' : '未看到提示',
-)
-
-const stillInQueue = await page.evaluate((text) => document.body.innerText.includes(text), title)
-check('被拦住的驳回没有把提交移出队列', stillInQueue)
-
-// ---- 4. 写原因后批准 ----
-const typedReason = await typeInPanel(panelIndex, '界面自检：材料齐全，批准建档')
-check('在本次卡片里填写裁决说明', typedReason)
-const clickedApprove = await clickInPanel('批准并建档')
-check('找到「批准并建档」按钮', clickedApprove)
-await page
-  .waitForFunction(() => document.body.innerText.includes('已通过并建档'), { timeout: 20000 })
-  .catch(() => null)
-const afterApprove = await page.evaluate(() => document.body.innerText)
-check('批准后给出建档结果', afterApprove.includes('已通过并建档'), afterApprove.includes('已通过并建档') ? '' : '未看到结果')
-
-const gone = await page.evaluate((text) => !document.body.innerText.includes(text), title)
-check('已批准的提交离开待审队列', gone)
-
-// ---- 5. 作者侧看到结论与成果链接 ----
-await logout()
-await login(username, password)
-await page.goto(BASE + '/portal/submissions', { waitUntil: 'networkidle2', timeout: 60000 })
-await page.waitForSelector('table', { timeout: 20000 }).catch(() => null)
-const authorView = await page.evaluate(() => document.body.innerText)
-check('作者侧状态变为「已通过并建档」', authorView.includes('已通过并建档'))
-const achievementHref = await page.$$eval('a', (as) =>
-  as.map((a) => a.getAttribute('href') || '').filter((href) => href.startsWith('/achievements/')),
-)
-check('作者侧给出可点开的成果链接', achievementHref.length > 0, achievementHref[0])
-
-if (achievementHref[0]) {
-  await page.goto(BASE + achievementHref[0], { waitUntil: 'networkidle2', timeout: 60000 })
-  await page.waitForSelector('h1', { timeout: 20000 })
-  const detailText = await page.evaluate(() => document.body.innerText)
-  check('打开成果详情能看到提交的题名', detailText.includes(title), detailText.slice(0, 60))
-}
-
-await page.screenshot({ path: OUT + 'submission.png', fullPage: false })
-
-check('全程无控制台异常', errors.length === 0, errors.slice(0, 3).join(' | '))
-
-await browser.close()
-
-const failed = results.filter((r) => !r.ok)
-console.log(`\n结果：${results.length - failed.length}/${results.length} 通过`)
-if (failed.length) {
-  console.log('失败项：\n' + failed.map((f) => '  - ' + f.name).join('\n'))
+  await logout(page)
+  await login(page, base, username, password)
+  await go('/portal/submissions', row + '[data-status="APPROVED"]')
+  const href = '/achievements/' + result.achievementId
+  check('作者看到本条审核结论、理由和对应成果链接', await page.$eval(row, (el, expected, reason, href) =>
+    el.innerText.includes(expected) && el.innerText.includes('已通过并建档') &&
+    el.innerText.includes(reason) && el.querySelector('a')?.getAttribute('href') === href, title, reason, href))
+  // 单页跳转后只等待本成果的详情与关联请求。应用有常驻轮询，全页网络空闲不代表详情已就绪。
+  const detailPath = '/core/api/v1/public' + href
+  const [detail] = await Promise.all([
+    ...['', '/citation-network', '/citations', '/related'].map(suffix =>
+      page.waitForResponse(r => new URL(r.url()).pathname === detailPath + suffix)),
+    page.click(row + ' a'),
+  ])
+  await page.waitForFunction((path, expected) =>
+    location.pathname === path && document.querySelector('main h1')?.textContent.trim() === expected, {}, href, title)
+  check('作者点击链接后打开本次登记的成果详情', detail.ok() && (await detail.json()).data?.id === result.achievementId)
+  await page.screenshot({ path: join(out, 'submission.png') })
+  check('全程无非预期 HTTP 错误、拦截写入或浏览器异常', errors.length === 0)
+  console.log('共通过 ' + passed + ' 项断言')
+} catch (error) {
+  console.error('  FAIL  ' + error.message)
+  for (const message of new Set(errors)) console.error('  - ' + message)
   process.exitCode = 1
+} finally {
+  await browser.close()
 }

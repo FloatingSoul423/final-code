@@ -16,35 +16,22 @@
 // 前置：整栈已启动（含前端 dev server），且已补过参考文献（/governance/citations）。
 // 用法（在 tests/ui 下）：node check-citation-network.mjs
 // 可覆盖：CN_CHROME、CN_WEB、CN_CORE、CN_PSQL。
-import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+import { sampleId, chromePath, expectedResponse, adminPassword, login } from './browser.js'
+
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const CORE = process.env.CN_CORE || 'http://127.0.0.1:8081'
-const PSQL = process.env.CN_PSQL || 'D:/dev-tools/pgsql/bin/psql.exe'
 const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
-const ADMIN_USER = process.env.ADMIN_USER || 'cnadmin'
-const ADMIN_PASS = process.env.ADMIN_PASS || 'cn-admin-Dev-2026'
+const ADMIN_USER = process.env.CN_ADMIN_USER || process.env.ADMIN_USER || 'cnadmin'
+const ADMIN_PASS = adminPassword(BASE)
 
 const results = []
 function check(name, ok, detail = '') {
   results.push({ name, ok: !!ok })
   console.log((ok ? '  PASS  ' : '  FAIL  ') + name + (detail ? '  -> ' + detail : ''))
-}
-
-function psql(sql) {
-  const out = execFileSync(
-    PSQL,
-    ['-h', '127.0.0.1', '-p', '5432', '-U', 'core_app', '-d', 'core_db', '-At', '-F', '\t', '-c', sql],
-    {
-      env: { ...process.env, PGPASSWORD: 'cn_core_app_dev', PGCLIENTENCODING: 'UTF8' },
-      encoding: 'utf8',
-    },
-  )
-  return out.split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
 const PUBLIC_TARGET =
@@ -53,20 +40,20 @@ const PUBLIC_TARGET =
 mkdirSync(OUT, { recursive: true })
 
 // 样例：站内边最多的那一篇（保证页面上有东西可数）
-const sample = psql(
+const sample = sampleId('CN_CITED_WORK',
   "SELECT o.achievement_id FROM core_citation_observation o" +
     ' JOIN core_citation_reference r ON r.citing_achievement_id = o.achievement_id' +
     "  AND r.resolution='RESOLVED' AND r.cited_achievement_id <> r.citing_achievement_id" +
     " WHERE o.outcome='OBSERVED' GROUP BY o.achievement_id ORDER BY count(*) DESC LIMIT 1;",
-)[0]
+)
 // 样例：未采集的一篇（验证「未采集」不等于「0 篇」）
-const unobserved = psql(
+const unobserved = sampleId('CN_UNOBSERVED_WORK',
   'SELECT a.id FROM core_achievement a JOIN core_paper p ON p.achievement_id = a.id' +
     ' LEFT JOIN core_citation_observation o ON o.achievement_id = a.id' +
     ' WHERE o.achievement_id IS NULL AND p.doi_norm IS NOT NULL AND ' +
     PUBLIC_TARGET +
     ' LIMIT 1;',
-)[0]
+)
 
 if (!sample) {
   console.log('库里没有站内引用边：请先触发一次补水（/governance/citations）')
@@ -74,8 +61,8 @@ if (!sample) {
 }
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 })
 const page = await browser.newPage()
@@ -88,6 +75,9 @@ page.on('console', (msg) => {
   errors.push('console: ' + msg.text())
 })
 page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
+page.on('response', (r) => {
+  if (r.status() >= 400 && !expectedResponse(r)) errors.push('HTTP ' + r.status() + ' ' + r.url())
+})
 
 async function api(path) {
   const response = await fetch(CORE + path, { headers: { Accept: 'application/json' } })
@@ -165,14 +155,14 @@ check(
 const refSection = panel.sections.find((s) => s.title.includes('本篇引用'))
 const citSection = panel.sections.find((s) => s.title.includes('被引'))
 check(
-  '「本篇引用」列表条数等于接口 count',
-  refSection && refSection.items.length === view.references.count,
-  `${refSection?.items.length} vs ${view.references.count}`,
+  '「本篇引用」列表条数等于接口 items 条数',
+  refSection && refSection.items.length === view.references.items.length,
+  `${refSection?.items.length} vs ${view.references.items.length}`,
 )
 check(
-  '「被引」列表条数等于接口 count',
-  citSection && citSection.items.length === view.citedBy.count,
-  `${citSection?.items.length} vs ${view.citedBy.count}`,
+  '「被引」列表条数等于接口 items 条数',
+  citSection && citSection.items.length === view.citedBy.items.length,
+  `${citSection?.items.length} vs ${view.citedBy.items.length}`,
 )
 check(
   '列表项都能点进详情页',
@@ -216,22 +206,13 @@ if (unobserved) {
   )
   await page.screenshot({ path: OUT + 'citation-network-empty.png', fullPage: true })
 } else {
-  console.log('  SKIP  没有未采集的可见论文，跳过空态断言')
+  check('存在未采集的可见论文样本', false, '请设置 CN_UNOBSERVED_WORK')
 }
 
 // ---------------------------------------------------------------------------
 // 3. 采集台（需要管理员会话：它是运维入口，匿名访问会被路由守卫挡回登录页）
 // ---------------------------------------------------------------------------
-await page.goto(BASE + '/login', { waitUntil: 'networkidle2', timeout: 60000 })
-await page.waitForSelector('#login-username', { timeout: 20000 })
-await page.$eval('#login-username', (el) => (el.value = ''))
-await page.$eval('#login-password', (el) => (el.value = ''))
-await page.type('#login-username', ADMIN_USER)
-await page.type('#login-password', ADMIN_PASS)
-await Promise.all([
-  page.waitForFunction(() => !location.pathname.startsWith('/login'), { timeout: 30000 }).catch(() => null),
-  page.click('form button[type=submit]'),
-])
+await login(page, BASE, ADMIN_USER, ADMIN_PASS)
 check('管理员登录成功（采集台需要）', !page.url().includes('/login'), page.url())
 
 await page.goto(`${BASE}/governance/citations`, { waitUntil: 'networkidle2' })

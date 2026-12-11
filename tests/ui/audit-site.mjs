@@ -1,8 +1,7 @@
 // CognitaNexus 全站导航与功能入口验收
 //
 // 为什么需要这个脚本（与 shoot-pages.mjs 的分工）：
-//   shoot-pages.mjs 断言「页面画出了什么」，页面清单是手写的，且只覆盖 19 条路由；
-//   路由表已经有 26 条。手写清单漏页的后果是「全过」这句话用 19 个页面得出。
+//   shoot-pages.mjs 负责截图与业务内容断言，使用固定的场景清单。
 //   本脚本反其道而行：**路由表直接从 frontend/src/router/index.ts 解析**，新增页面自动纳入，
 //   不存在「忘了加进清单」这种漏洞。
 //
@@ -16,29 +15,31 @@
 // 还有一节反查「孤儿路由」：从没被任何页面或导航引用、只能手输 URL 才能到达的页面。
 // 这类页面不是错误，但它是「设计上应该有入口却没有」的证据，必须列出来让人判断。
 //
-// ⚠️ 默认只点链接，不点按钮。目标是**生产站点**，按钮里混着「执行合并」「停用任务」这类
+// ⚠️ 默认只点链接，不点按钮。默认检测本地整栈，按钮里混着「执行合并」「停用任务」这类
 // 真实写操作；验收不该有副作用。按钮只做清单与危险动作标记，点不点由人决定。
 //
 // 运行（在 tests/ui 下）：
 //   node audit-site.mjs
 //   CN_WEB=http://127.0.0.1:5173 node audit-site.mjs        # 对本地整栈
 //   CN_CLICK_PAGES=6 node audit-site.mjs                    # 调整点击抽样的页数
-// 可覆盖：CN_CHROME / CN_WEB / CN_QUERY / CN_USER / CN_PASS / CN_OUT / CN_CLICK_PAGES
+// 可覆盖：CN_CHROME / CN_WEB / CN_QUERY / CN_USER / CN_PASS / CN_OUT / CN_CLICK_PAGES / CN_ROUTER_FILE
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
+import { adminPassword, chromePath, expectedResponse, login } from './browser.js'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const QUERY = process.env.CN_QUERY || 'http://127.0.0.1:8083'
 const OUT = process.env.CN_OUT || fileURLToPath(new URL('./.audit/', import.meta.url))
 const USER = process.env.CN_USER || 'cnadmin'
-const PASS = process.env.CN_PASS || 'cn-admin-Dev-2026'
-// 抽样点击的页数上限。全站 26 页 × 每页 4 个链接在慢链路上要跑很久，而点击验证的价值集中在
+const PASS = process.env.CN_PASS || adminPassword(BASE)
+// 抽样点击的页数上限。每页最多点 4 个链接，在慢链路上耗时较长，点击验证的价值集中在
 // 主航路（首页→检索→详情→学者→门户）。其余页面靠静态死链判定已经足够。
 const CLICK_PAGES = Number(process.env.CN_CLICK_PAGES || 100)
+if (!Number.isInteger(CLICK_PAGES) || CLICK_PAGES < 0) throw new Error('CN_CLICK_PAGES 需要非负整数')
 
-const ROUTER_FILE = fileURLToPath(new URL('../../frontend/src/router/index.ts', import.meta.url))
+const ROUTER_FILE = process.env.CN_ROUTER_FILE || fileURLToPath(new URL('../../frontend/src/router/index.ts', import.meta.url))
 
 // ---------------------------------- 解析路由表 ----------------------------------
 // 不用正则直接吃整条记录：路由对象里嵌着 meta 与 import()，非贪婪匹配会跨到下一条记录上，
@@ -47,7 +48,9 @@ const ROUTER_FILE = fileURLToPath(new URL('../../frontend/src/router/index.ts', 
 function parseRoutes(src) {
   const routes = []
   const starts = []
+  // 只检查 routes 定义，避免把守卫或 redirect 回调的目标误当作新路由。
   const re = /\{\s*path:/g
+  src = src.slice(src.indexOf('const routes:'), src.indexOf('export const router'))
   let m
   while ((m = re.exec(src)) !== null) starts.push(m.index)
   for (const start of starts) {
@@ -68,12 +71,15 @@ function parseRoutes(src) {
     const name = /name:\s*'([^']+)'/.exec(block)?.[1] ?? ''
     const title = /meta:\s*\{[^}]*title:\s*'([^']*)'/.exec(block)?.[1] ?? ''
     if (!path) continue
-    routes.push({ path, name, title, requiresAuth: /requiresAuth:\s*true/.test(block) })
+    routes.push({ path, name, title, redirect: /redirect:/.test(block), requiresAuth: /requiresAuth:\s*true/.test(block) })
   }
   return routes
 }
 
 const routes = parseRoutes(readFileSync(ROUTER_FILE, 'utf8'))
+if (!routes.some((r) => r.path === '/') || !routes.some((r) => r.path.includes('pathMatch'))) {
+  throw new Error('路由表解析不完整，停止巡检。')
+}
 console.log(`路由表解析出 ${routes.length} 条（含兜底页）：${routes.map((r) => r.path).join(' ')}`)
 
 // ---------------------------------- 取真实标识 ----------------------------------
@@ -135,10 +141,10 @@ function normalize(href) {
 function matchesRoute(pathname) {
   if (pathname === '/') return '/'
   for (const r of routes) {
+    // 通配 404 只用来单独测试兜底页，不得让它将所有未知地址匹配成合法链接。
+    if (r.path.includes('pathMatch')) continue
     if (r.path === pathname) return r.path
-    const pattern = r.path
-      .replace(/:[^/]+\(\.\*\)\*/g, '.+')
-      .replace(/:[^/]+/g, '[^/]+')
+    const pattern = r.path.replace(/:[^/]+/g, '[^/]+')
     if (new RegExp(`^${pattern}$`).test(pathname)) return r.path
   }
   return null
@@ -148,36 +154,20 @@ function matchesRoute(pathname) {
 mkdirSync(OUT, { recursive: true })
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
   defaultViewport: { width: 1440, height: 1000 },
 })
 const page = await browser.newPage()
 
 const findings = []
-// 预期内的失败请求。不加这层过滤，真回归会被常驻噪声淹掉；但每一条都必须写清为什么是预期，
-// 否则白名单会慢慢变成「把看不懂的都加进去」。
-//   - /core/api/v1/auth/me 401：未登录时读会话，这是「还没登录」的正常答复。
-//   - /core/internal/v1/**：内部投递台账由服务令牌保护，浏览器会话必然被拒，fail-closed 的设计。
-//   - /core/api/v1/account/scholars/{id}/profile 403：学者页在「已登录且有 portal:maintain」
-//     时会顺带读一次可编辑视图，用来决定是否渲染维护面板。当前账号对该学者没有认领关系时返回
-//     403，页面按设计回落到公开视图（ScholarDetailView.loadEditable 显式捕获并置 null）。
-//     这是权限模型的正常结果，不是故障。
-const KNOWN = [
-  /\/core\/api\/v1\/auth\/me$/,
-  /\/core\/internal\/v1\//,
-  /\/api\/v1\/auth\/me$/,
-  /\/core\/api\/v1\/account\/scholars\/[^/]+\/profile$/,
-]
-const known = (t) => KNOWN.some((re) => re.test(t))
 let currentPage = 'startup'
 
 page.on('console', (m) => {
   if (m.type() !== 'error') return
   const t = m.text()
   if (/Failed to load resource/.test(t)) return
-  if (known(t)) return
   findings.push({ page: currentPage, kind: 'console.error', text: t.slice(0, 300) })
 })
 page.on('pageerror', (e) =>
@@ -186,71 +176,59 @@ page.on('pageerror', (e) =>
 page.on('response', (r) => {
   const s = r.status()
   if (s < 400) return
-  if (known(r.url())) return
+  if (expectedResponse(r)) return
   findings.push({ page: currentPage, kind: `http-${s}`, text: `${r.request().method()} ${r.url().slice(0, 160)}` })
 })
 page.on('requestfailed', (r) => {
   const t = `${r.method()} ${r.url().slice(0, 160)} — ${r.failure()?.errorText}`
-  if (known(t)) return
   findings.push({ page: currentPage, kind: 'requestfailed', text: t })
 })
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-// ---------------------------------- 登录 ----------------------------------
-// 走真实登录表单，顺带验证登录链路本身；失败不中断——公开页面的验收不依赖登录，
-// 但受限页面会全部落到 /login，那本身就是要报告的结论。
-async function login() {
-  currentPage = 'login'
-  await page.goto(`${BASE}/login`, { waitUntil: 'networkidle2', timeout: 45000 })
-  await sleep(800)
-  try {
-    await page.type('#login-username', USER)
-    await page.type('#login-password', PASS)
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {}),
-      page.click('button.btn.primary'),
-    ])
-    await sleep(1200)
-  } catch (e) {
-    return { ok: false, reason: `登录表单交互失败：${e.message}` }
-  }
-  const landed = await page.evaluate(() => location.pathname)
-  if (landed === '/login') {
-    const msg = await page.evaluate(
-      () => document.querySelector('.notice.danger')?.textContent?.trim() || '(无错误文案)',
-    )
-    return { ok: false, reason: `登录未通过：${msg}` }
-  }
-  const me = await page
-    .evaluate(() => fetch('/core/api/v1/auth/me', { credentials: 'include' }).then((r) => r.json()))
-    .catch(() => null)
-  return { ok: true, landed, username: me?.data?.username ?? '' }
+async function open(path) {
+  await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 45000 })
+  await page.waitForSelector('#main-content > *', { timeout: 15000 })
+  await page.waitForNetworkIdle({ idleTime: 250, timeout: 20000 })
 }
 
-const loginResult = await login()
-console.log(
-  `${loginResult.ok ? 'OK  ' : 'WARN'} 登录：${loginResult.ok ? `落在 ${loginResult.landed}（${loginResult.username}）` : loginResult.reason}`,
-)
+currentPage = 'login'
+let loginResult
+try {
+  await login(page, BASE, USER, PASS)
+  await page.waitForNetworkIdle({ idleTime: 300, timeout: 20000 })
+  loginResult = { ok: true, landed: new URL(page.url()).pathname, username: USER }
+} catch (error) {
+  loginResult = { ok: false, reason: error.message }
+}
+console.log(loginResult.ok ? 'OK   登录' : `FAIL 登录：${loginResult.reason}`)
 
 // ---------------------------------- 逐路由打开 ----------------------------------
 /** 读页面状态：正文是否为空、标题、h1、以及该页所有内部链接与按钮。 */
 async function inspect() {
   return page.evaluate(() => {
-    const main = document.querySelector('#main-content') || document.querySelector('main') || document.body
-    const text = (main.innerText || '').replace(/\s+/g, ' ').trim()
+    const main = document.querySelector('#main-content')
+    const text = (main?.innerText || '').replace(/\s+/g, ' ').trim()
+    // 仅跳过实际的 API 下载/原文跳转。这些资源不是 Vue 路由，也不应下载私有材料。
     const links = [...document.querySelectorAll('a[href]')]
-      .map((a) => ({ href: a.getAttribute('href'), text: (a.textContent || '').trim().slice(0, 40) }))
-      .filter((l) => l.href && (l.href.startsWith('/') || l.href.startsWith('http')))
+      .filter((a) => !a.getAttribute('href').startsWith('#') && a.origin === location.origin)
+      .filter((a) => !/^\/(?:core|query|ingest)\/api\//.test(a.pathname))
+      .map((a) => ({
+        href: a.pathname + a.search + a.hash,
+        text: (a.innerText || a.getAttribute('aria-label') || '').trim().slice(0, 40),
+        visible: Boolean(a.getClientRects().length) && !a.hasAttribute('download') && !a.target,
+        content: Boolean(a.closest('#main-content')),
+      }))
     const buttons = [...document.querySelectorAll('button')].map((b) => ({
-      text: (b.textContent || '').trim().slice(0, 40),
+      text: (b.textContent?.trim() || b.getAttribute('aria-label') || '').slice(0, 40),
       disabled: b.disabled === true,
     }))
     return {
       url: location.href,
       path: location.pathname,
       docTitle: document.title,
-      h1: document.querySelector('h1')?.textContent?.trim() ?? '',
+      h1: main?.querySelector('h1, h2')?.innerText.trim() ?? '',
+      hasContent: Boolean(main?.querySelector('form, h2, p, a[href], button, article, .empty, .notice, table')),
+      failed: Boolean(main?.querySelector('.notice.danger')),
+      loading: Boolean(main?.querySelector('.loading')),
       textLen: text.length,
       links,
       buttons,
@@ -261,6 +239,22 @@ async function inspect() {
 // 危险动作词：生产站点上这些按钮的真实效果是改数据或对外发包，验收阶段一律不点。
 const DANGEROUS =
   /删除|移除|注销|执行|提交|合并|重建|清理|停用|启用|保存|撤销|驳回|通过|确认|发布|导入|上传|导出|下载|抓取|运行|回滚|重置|解锁|封禁|同意|拒绝/
+
+// 短表单、空列表也应有实际交互或说明。侧边栏、页脚和加载骨架不能充当正文。
+function rendered(info) {
+  return info.h1 && info.textLen > info.h1.length && info.hasContent && !info.loading && !info.failed
+}
+
+function correctTarget(info, href) {
+  const target = new URL(href, BASE)
+  const actual = new URL(info.url)
+  if (target.pathname === '/indexed' && routes.some((r) => r.path === '/indexed' && r.redirect)) {
+    target.pathname = '/search'
+    target.searchParams.set('mode', 'indexed')
+  }
+  return target.origin === actual.origin && target.pathname === actual.pathname &&
+    [...target.searchParams].every(([key, value]) => actual.searchParams.get(key) === value)
+}
 
 const routeRows = []
 const allLinkTargets = new Set()
@@ -276,32 +270,27 @@ for (const route of routes) {
   }
   currentPage = label
   const before = findings.length
-  let nav = null
   try {
-    nav = await page.goto(BASE + path, { waitUntil: 'networkidle2', timeout: 45000 })
+    await open(path)
   } catch (e) {
     routeRows.push({ label, name: route.name, status: '打不开', note: e.message.slice(0, 120) })
     console.log(`FAIL ${label.padEnd(26)} 打不开：${e.message.slice(0, 80)}`)
     continue
   }
-  await sleep(1200)
   const info = await inspect()
   const added = findings.length - before
   const redirected = info.path !== path
 
-  // 白屏判定用正文长度而不是「有没有报错」：渲染成功但内容为空同样是坏的。
-  // 兜底页豁免：它本来就只写一句「页面不存在」加一个返回入口，正文三十几个字是设计如此，
-  // 拿阈值去卡它等于把正确行为记成缺陷。
   const isFallback = route.path.includes('pathMatch')
-  const blank = !isFallback && info.textLen < 80
+  const blank = !rendered(info)
   const status = isFallback
-    ? info.h1 === '页面不存在'
+    ? info.h1 === '页面不存在' && info.links.some((l) => l.content && l.href === '/') && !blank
       ? '兜底页（预期）'
       : '兜底页异常'
-    : blank
-      ? '白屏/内容过少'
-      : redirected && route.requiresAuth && info.path === '/login'
-        ? '守卫重定向'
+    : !correctTarget(info, path)
+      ? '落地地址异常'
+      : blank || info.h1 === '页面不存在'
+        ? '白屏或渲染异常'
         : '可打开'
   if (redirected) routeRows.push({ label, name: route.name, status, note: `重定向到 ${info.path}` })
   else routeRows.push({ label, name: route.name, status, note: '' })
@@ -323,7 +312,7 @@ for (const route of routes) {
   // 「按钮 180 个」既不能说明功能齐全，也不能说明有没有重复入口。
   routeRows[routeRows.length - 1].buttonTexts = [...new Set(info.buttons.map((b) => b.text).filter(Boolean))].slice(0, 40)
 
-  const flag = added === 0 && !blank && (!redirected || !route.requiresAuth) ? 'OK  ' : 'WARN'
+  const flag = added === 0 && ['可打开', '兜底页（预期）'].includes(status) ? 'OK  ' : 'WARN'
   console.log(
     `${flag} ${label.padEnd(26)} ${status.padEnd(8)} h1=${(info.h1 || '(空)').slice(0, 22).padEnd(24)} ` +
       `正文=${String(info.textLen).padStart(5)} 链接=${String(info.links.length).padStart(2)} 按钮=${String(info.buttons.length).padStart(2)}` +
@@ -347,70 +336,40 @@ async function clickSample(route) {
   const path = concretePath(route)
   if (!path) return null
   currentPage = `${route.path}#click`
-  await page.goto(BASE + path, { waitUntil: 'networkidle2', timeout: 45000 })
-  await sleep(1200)
-  const start = await page.evaluate(() => location.pathname)
-  const candidates = await page.evaluate(() => {
-    const out = []
-    for (const a of document.querySelectorAll('a[href]')) {
-      const href = a.getAttribute('href') || ''
-      if (!href.startsWith('/')) continue
-      const text = (a.textContent || '').trim().slice(0, 30)
-      const box = a.getBoundingClientRect()
-      if (box.width === 0 || box.height === 0) continue // 不可见的不点，点了也反映不出「用户点得到」
-      out.push({ href, text })
-    }
-    // 同一个目标只试一次；把「回首页/去检索」这类通用入口排后面，优先验证页面自己的业务跳转。
-    const seen = new Set()
-    const uniq = []
-    for (const c of out) {
-      if (seen.has(c.href)) continue
-      seen.add(c.href)
-      uniq.push(c)
-    }
-    return uniq.sort((a, b) => (a.href === '/' ? 1 : 0) - (b.href === '/' ? 1 : 0))
-  })
-  // 指向当前页自身的链接（例如人已经在 /search，再点导航里的「成果检索」）点完地址当然不变。
-  // 把它当成「点击无效」是假阳性——第一版就报了这么一条出来。
-  const here = normalize(start)
-  const usable = candidates.filter((c) => normalize(c.href) !== here)
   const results = []
-  for (const c of usable.slice(0, 4)) {
-    const target = matchesRoute(normalize(c.href) || '')
-    if (!target) {
-      results.push({ href: c.href, text: c.text, ok: false, reason: '目标不是已知路由（死链）' })
-      continue
+  await open(path)
+  const start = await inspect()
+  const candidates = start.links.filter((link) => link.visible && !correctTarget(start, link.href))
+    .sort((a, b) => Number(b.content) - Number(a.content))
+  // 主内容区优先，避免每一页都在重复点击同一组侧栏导航。
+  const links = candidates.filter((link, i) => candidates.findIndex((l) => l.href === link.href) === i).slice(0, 4)
+  for (const { href, text } of links) {
+    try {
+      if (!matchesRoute(normalize(href) || '')) throw new Error('目标不是已知路由（死链）')
+      if (results.length) await open(path)
+      const anchor = await page.evaluateHandle((target) =>
+        [...document.querySelectorAll('a[href]')]
+          .filter((a) => a.href === new URL(target, location.href).href && a.getClientRects().length && !a.hasAttribute('download') && !a.target)
+          .sort((a, b) => Number(Boolean(b.closest('main'))) - Number(Boolean(a.closest('main'))))[0], href)
+      if (!anchor.asElement()) throw new Error('找不到可见链接')
+      await anchor.asElement().click()
+      await anchor.dispose()
+      await page.waitForFunction((from) => location.href !== from, { timeout: 5000 }, start.url)
+      await page.waitForNetworkIdle({ idleTime: 250, timeout: 20000 })
+      const after = await inspect()
+      results.push({
+        href, text,
+        ok: correctTarget(after, href) && Boolean(rendered(after)) && after.h1 !== '页面不存在',
+        reason: `跳到 ${after.path}，标题=${after.h1.slice(0, 24) || '(空)'}`,
+      })
+    } catch (error) {
+      results.push({ href, text, ok: false, reason: error.message.slice(0, 160) })
     }
-    const clicked = await page.evaluate((href) => {
-      const a = [...document.querySelectorAll('a[href]')].find((x) => x.getAttribute('href') === href)
-      if (!a) return false
-      a.click()
-      return true
-    }, c.href)
-    if (!clicked) {
-      results.push({ href: c.href, text: c.text, ok: false, reason: '元素取不到' })
-      continue
-    }
-    await sleep(1500)
-    const after = await page.evaluate(() => ({
-      path: location.pathname,
-      h1: document.querySelector('h1')?.textContent?.trim() ?? '',
-      textLen: (document.querySelector('#main-content') || document.body).innerText.trim().length,
-    }))
-    const changed = after.path !== start
-    results.push({
-      href: c.href,
-      text: c.text,
-      ok: changed && after.textLen > 80,
-      reason: changed ? `跳到 ${after.path}，h1=${after.h1.slice(0, 24) || '(空)'}` : '点击后地址没变',
-    })
-    await page.goto(BASE + path, { waitUntil: 'networkidle2', timeout: 45000 }).catch(() => {})
-    await sleep(600)
   }
   return results
 }
 
-// 点击抽样挑「主航路 + 按钮最多的页」，按链接数降序取前 CLICK_PAGES 个，避免把预算花在内容很少的页上。
+// 点击抽样优先业务控件较多的页面，按按钮数降序取前 CLICK_PAGES 个，避免把预算花在内容很少的页上。
 // 默认全量：只抽几页时，「点击都正常」这句话覆盖的是那几页，报告里必须写清覆盖范围。
 const clickTargets = routes
   .map((r) => ({ r, n: routeRows.find((x) => x.label === r.path)?.buttons ?? 0 }))
@@ -421,10 +380,11 @@ const clickTargets = routes
 
 const clickResults = []
 for (const route of clickTargets) {
-  const res = await clickSample(route)
+  const res = await clickSample(route).catch((error) => [{ ok: false, href: route.path, text: '', reason: error.message }])
   if (!res) continue
   for (const r of res) clickResults.push({ page: route.path, ...r })
   const bad = res.filter((x) => !x.ok).length
+  for (const failed of res.filter((x) => !x.ok)) console.log(`FAIL ${route.path} → ${failed.href} ${failed.reason}`)
   console.log(`${bad === 0 ? 'OK  ' : 'WARN'} 点击 ${route.path.padEnd(24)} 试 ${res.length} 个链接，失败 ${bad}`)
 }
 
@@ -463,7 +423,7 @@ for (const [pg, list] of findingsByPage) {
 }
 
 const report = { generatedAt: new Date().toISOString(), base: BASE, login: loginResult, routes: routeRows, deadLinks, orphans, clickResults, findings }
-writeFileSync(`${OUT}/audit.json`, JSON.stringify(report, null, 2))
+writeFileSync(join(OUT, 'audit.json'), JSON.stringify(report, null, 2))
 
 const md = [
   `# 全站验收报告（${BASE}）`,
@@ -499,7 +459,7 @@ const md = [
   '',
   '## 各页功能入口（按钮清单）',
   '',
-  '> ⚠️ 本脚本**只点链接、不点按钮**：目标站是生产环境，按钮里混着「执行合并」「停用任务」这类真实写操作。',
+  '> ⚠️ 本脚本**只点链接、不点按钮**：按钮里混着「执行合并」「停用任务」这类真实写操作。',
   '> 按钮在这里只做存在性与命名留档，用于判断「这一页的功能入口是否齐全、有没有重复」，不代表它可用。',
   '',
   ...routeRows
@@ -513,7 +473,8 @@ const md = [
   '',
   ...(failedClicks.length === 0 ? ['无'] : failedClicks.map((c) => `- ${c.page} → ${c.href}「${c.text}」：${c.reason}`)),
 ].join('\n')
-writeFileSync(`${OUT}/report.md`, md)
+writeFileSync(join(OUT, 'report.md'), md)
 
-console.log(`\n报告：${OUT}/report.md`)
-process.exit(bad.length === 0 && deadLinks.length === 0 && failedClicks.length === 0 ? 0 : 1)
+console.log(`\n报告：${join(OUT, 'report.md')}`)
+process.exitCode = loginResult.ok && !bad.length && !deadLinks.length && !failedClicks.length &&
+  !findings.length && (CLICK_PAGES === 0 || clickResults.length > 0) ? 0 : 1

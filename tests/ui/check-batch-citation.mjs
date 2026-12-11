@@ -14,7 +14,8 @@ import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+import { chromePath, expectedResponse } from './browser.js'
+
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
 
@@ -25,8 +26,8 @@ function check(name, ok, detail = '') {
 }
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 })
 const page = await browser.newPage()
@@ -34,37 +35,35 @@ await page.setViewport({ width: 1440, height: 1200 })
 
 // 与 cn-shoot.mjs 同一份白名单：未登录时读会话的 401 与内部台账的 403 是设计行为，不是故障。
 // 不加这层过滤，真回归会被这两条常驻噪声淹掉。
-const EXPECTED = [/\/core\/api\/v1\/auth\/me$/, /\/core\/internal\/v1\//]
-const isExpected = (text) => EXPECTED.some((re) => re.test(text))
-
 const errors = []
 page.on('console', (msg) => {
   if (msg.type() !== 'error') return
   const text = msg.text()
   // 控制台只给「Failed to load resource」，不带 URL；URL 由 response 钩子单独判。
   if (/Failed to load resource/.test(text)) return
-  if (!isExpected(text)) errors.push('console: ' + text)
+  errors.push('console: ' + text)
 })
 page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
 page.on('requestfailed', (req) => {
-  const text = req.url()
-  if (!isExpected(text)) errors.push('requestfailed: ' + text)
+  if (req.failure()?.errorText === 'net::ERR_ABORTED' && req.resourceType() === 'document') return
+  errors.push('requestfailed: ' + req.url())
 })
 page.on('response', (res) => {
-  if (res.status() >= 400 && !isExpected(res.url())) errors.push(`http ${res.status()}: ${res.url()}`)
+  if (res.status() >= 400 && !expectedResponse(res)) errors.push(`http ${res.status()}: ${res.url()}`)
 })
 
 await page.goto(BASE + '/search', { waitUntil: 'networkidle2', timeout: 60000 })
 await page.waitForSelector('.result-item', { timeout: 30000 })
 
+const rowCount = (await page.$$('.result-item')).length
 const boxes = await page.$$('.result-item .pick input[type=checkbox]')
-check('每条结果都带勾选框', boxes.length >= 2, boxes.length)
+check('每条结果都带勾选框', boxes.length >= 2 && boxes.length === rowCount, boxes.length)
 
 if (boxes.length >= 2) {
   await boxes[0].click()
   await boxes[1].click()
-  await new Promise((r) => setTimeout(r, 200))
-  const counter = await page.$eval('.panel-head', (el) => el.innerText)
+  await page.waitForFunction(() => document.querySelector('main')?.innerText.includes('已选 2 条'))
+  const counter = await page.$eval('select[aria-label="批量导出的引用格式"]', (el) => el.parentElement.innerText)
   check('计数跟随勾选变为 2', counter.includes('已选 2 条'), counter.replace(/\s+/g, ' ').slice(0, 60))
 }
 
@@ -95,7 +94,7 @@ const summary = await page.$$eval('.panel-head', (heads) =>
 )
 check('结论文案给出导出条数', summary.includes('已导出 2 条引用'), summary.replace(/\s+/g, ' ').slice(0, 40))
 
-const href = await page.$eval('.panel-body a.btn', (a) => a.getAttribute('href'))
+const href = await page.$eval('a[download][href*="/citations/batch/download"]', (a) => a.getAttribute('href'))
 check(
   '下载地址指向批量导出端点并带服务前缀',
   !!href && href.startsWith('/core/api/v1/public/citations/batch/download?'),
@@ -114,8 +113,8 @@ if (href) {
 }
 
 // 换格式：旧预览必须作废，不能让人对着旧文本点下载
-await page.select('.panel-head select', 'gb_t_7714')
-await new Promise((r) => setTimeout(r, 300))
+await page.select('select[aria-label="批量导出的引用格式"]', 'gb_t_7714')
+await page.waitForSelector('pre.pre', { hidden: true, timeout: 3000 })
 const staleGone = await page.evaluate(() => !document.querySelector('pre.pre'))
 check('切换格式后旧预览立即作废', staleGone)
 

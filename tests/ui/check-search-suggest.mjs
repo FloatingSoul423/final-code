@@ -16,7 +16,8 @@ import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+import { chromePath, expectedResponse } from './browser.js'
+
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const QUERY = process.env.CN_QUERY || 'http://127.0.0.1:8083'
 const OUT = process.env.CN_SHOTS || fileURLToPath(new URL('./.shots/', import.meta.url))
@@ -27,7 +28,10 @@ function check(name, ok, detail = '') {
   console.log((ok ? '  PASS  ' : '  FAIL  ') + name + (detail ? '  -> ' + detail : ''))
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// 样本应分别命中题名前缀、仅作者和仅摘要，允许用不同规模的种子库复跑。
+const titleTerm = process.env.CN_PREFIX || 'graph'
+const authorTerm = process.env.CN_AUTHOR || 'kuai'
+const abstractTerm = process.env.CN_ABSTRACT || 'transformer'
 
 async function apiSearch(keyword, size = 1, sort = 'relevance') {
   const url = `${QUERY}/api/v1/public/search/achievements?q=${encodeURIComponent(keyword)}&size=${size}&sort=${sort}`
@@ -35,36 +39,34 @@ async function apiSearch(keyword, size = 1, sort = 'relevance') {
 }
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 })
 const page = await browser.newPage()
 await page.setViewport({ width: 1440, height: 1000 })
 
 // 与其它脚本同一份白名单：未登录时读会话的 401、内部台账的 403 是设计行为。
-const EXPECTED = [/\/core\/api\/v1\/auth\/me$/, /\/core\/internal\/v1\//]
-const isExpected = (text) => EXPECTED.some((re) => re.test(text))
-
 const errors = []
 page.on('console', (msg) => {
   if (msg.type() !== 'error') return
   const text = msg.text()
   if (/Failed to load resource/.test(text)) return
-  if (!isExpected(text)) errors.push('console: ' + text)
+  errors.push('console: ' + text)
 })
 page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
 page.on('requestfailed', (req) => {
-  if (!isExpected(req.url())) errors.push('requestfailed: ' + req.url())
+  if (req.failure()?.errorText === 'net::ERR_ABORTED' && req.resourceType() === 'document') return
+  errors.push('requestfailed: ' + req.url())
 })
 page.on('response', (res) => {
-  if (res.status() >= 400 && !isExpected(res.url())) errors.push(`http ${res.status()}: ${res.url()}`)
+  if (res.status() >= 400 && !expectedResponse(res)) errors.push(`http ${res.status()}: ${res.url()}`)
 })
 
 mkdirSync(OUT, { recursive: true })
 
 // ---- 1. 顶栏建议 ----
-await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 60000 })
+await page.goto(BASE + '/hotspots', { waitUntil: 'networkidle2', timeout: 60000 })
 
 check(
   '顶栏检索框声明为 combobox 且初始收起',
@@ -72,8 +74,8 @@ check(
 )
 
 await page.click('.topbar .suggest input')
-await page.type('.topbar .suggest input', 'graph', { delay: 40 })
-await page.waitForSelector('.topbar .suggest-list', { timeout: 15000 })
+await page.type('.topbar .suggest input', titleTerm, { delay: 40 })
+await page.waitForSelector('.topbar .suggest-item:not(.scholar)', { visible: true, timeout: 15000 })
 const topItems = await page.$$eval('.topbar .suggest-item', (nodes) =>
   nodes.map((n) => ({
     label: n.querySelector('.suggest-label')?.textContent?.trim() ?? '',
@@ -81,10 +83,10 @@ const topItems = await page.$$eval('.topbar .suggest-item', (nodes) =>
     scholar: n.classList.contains('scholar'),
   })),
 )
-check('输入 graph 后出现建议列表', topItems.length > 0, topItems.length + ' 条')
+check('输入题名前缀后出现建议列表', topItems.length > 0, topItems.length + ' 条')
 check(
-  '首条建议是前缀命中（不是只在中间出现 graph）',
-  (topItems[0]?.label ?? '').toLowerCase().startsWith('graph'),
+  '首条建议是前缀命中',
+  (topItems[0]?.label ?? '').toLowerCase().startsWith(titleTerm.toLowerCase()),
   topItems[0]?.label,
 )
 check(
@@ -129,9 +131,9 @@ check(
 await page.screenshot({ path: OUT + 'suggest-detail.png' })
 
 // ---- 4. 学者建议 ----
-await page.goto(BASE + '/', { waitUntil: 'networkidle2' })
+await page.goto(BASE + '/hotspots', { waitUntil: 'networkidle2' })
 await page.click('.topbar .suggest input')
-await page.type('.topbar .suggest input', 'kuai', { delay: 40 })
+await page.type('.topbar .suggest input', authorTerm, { delay: 40 })
 await page.waitForSelector('.topbar .suggest-item.scholar', { timeout: 15000 })
 const scholarItems = await page.$$eval('.topbar .suggest-item.scholar', (nodes) =>
   nodes.map((n) => ({
@@ -162,10 +164,10 @@ if (enteredScholar) {
 }
 
 // ---- 5. 作者名检索成果（本次扩展的核心） ----
-const authorData = await apiSearch('kuai')
-check('接口：作者名 kuai 能命中成果', authorData.total > 0, `${authorData.total} 条`)
+const authorData = await apiSearch(authorTerm)
+check('接口：作者名能命中成果', authorData.total > 0, `${authorData.total} 条`)
 
-await page.goto(BASE + '/search?q=kuai', { waitUntil: 'networkidle2', timeout: 60000 })
+await page.goto(BASE + '/search?q=' + encodeURIComponent(authorTerm), { waitUntil: 'networkidle2', timeout: 60000 })
 await page.waitForSelector('.result-item', { timeout: 30000 })
 const heading = await page.$eval('.panel-head h2', (el) => el.textContent.trim()).catch(() => '')
 check(
@@ -179,15 +181,15 @@ const titles = await page.$$eval('.result-item .result-title', (nodes) =>
 )
 check(
   '命中的成果题名里不含关键词（证明走的是作者名而不是题名）',
-  titles.length > 0 && titles.every((t) => !t.toLowerCase().includes('kuai')),
+  titles.length > 0 && titles.every((t) => !t.toLowerCase().includes(authorTerm.toLowerCase())),
   titles[0]?.slice(0, 40),
 )
 await page.screenshot({ path: OUT + 'search-author-hit.png' })
 
 // ---- 6. 摘要命中：题名里没有该词，摘要里有 ----
-const absData = await apiSearch('transformer', 100, 'citations_desc')
-const abstractOnly = absData.items.find((item) => !item.title.toLowerCase().includes('transformer'))
-check('接口：存在「题名不含 transformer 但被检索命中」的成果', !!abstractOnly, `${absData.total} 条命中`)
+const absData = await apiSearch(abstractTerm, 100, 'citations_desc')
+const abstractOnly = absData.items.find((item) => !item.title.toLowerCase().includes(abstractTerm.toLowerCase()))
+check('接口：存在「题名不含摘要关键词 但被检索命中」的成果', !!abstractOnly, `${absData.total} 条命中`)
 
 if (abstractOnly) {
   await page.goto(BASE + '/achievements/' + abstractOnly.id, { waitUntil: 'networkidle2', timeout: 60000 })
@@ -195,23 +197,35 @@ if (abstractOnly) {
     timeout: 20000,
   })
   const absTitle = await page.$eval('h1', (el) => el.textContent.trim())
-  const bodyText = await page.$eval('main', (el) => el.innerText).catch(() => '')
-  check('详情页题名确实不含该关键词', !absTitle.toLowerCase().includes('transformer'), absTitle.slice(0, 48))
+  const bodyText = await page.$$eval('main h2', headings =>
+    headings.find(h => h.textContent.trim() === '摘要')?.closest('.panel, .cn-panel')?.querySelector('p')?.innerText || '')
+  check('详情页题名确实不含该关键词', !absTitle.toLowerCase().includes(abstractTerm.toLowerCase()), absTitle.slice(0, 48))
   check(
     '详情页正文里能读到该关键词（摘要命中不是误报）',
-    bodyText.toLowerCase().includes('transformer'),
+    bodyText.toLowerCase().includes(abstractTerm.toLowerCase()),
     `正文 ${bodyText.length} 字`,
   )
 }
 
 // ---- 7. 建议不是检索的前置条件 ----
-await page.goto(BASE + '/search?q=graph', { waitUntil: 'networkidle2' })
+await page.goto(BASE + '/search?q=' + encodeURIComponent(authorTerm), { waitUntil: 'networkidle2' })
 await page.waitForSelector('.result-item', { timeout: 30000 })
-await page.click('form.btn-row .suggest input')
+const input = 'main .suggest input'
+await page.$eval(input, el => el.select())
+await page.type(input, titleTerm)
+await page.waitForSelector('main .suggest-item', { visible: true })
 await page.keyboard.press('Escape')
-await page.keyboard.press('Enter')
-await sleep(800)
-check('关闭建议后直接回车仍能检索（建议不是前置条件）', /q=graph/.test(page.url()), page.url())
+const [search] = await Promise.all([
+  page.waitForResponse(r => {
+    const url = new URL(r.url())
+    return url.pathname === '/query/api/v1/public/search/achievements' && url.searchParams.get('q') === titleTerm
+  }),
+  page.keyboard.press('Enter'),
+])
+check('回车向服务器提交了新的检索词', search.ok())
+await page.waitForFunction(term => new URL(location.href).searchParams.get('q') === term, {}, titleTerm)
+await page.waitForSelector('.result-item')
+check('关闭建议后直接回车仍能检索', new URL(page.url()).searchParams.get('q') === titleTerm, page.url())
 
 check('全程无控制台错误、无 4xx/5xx', errors.length === 0, errors.slice(0, 3).join(' | '))
 

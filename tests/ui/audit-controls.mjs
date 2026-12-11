@@ -9,7 +9,7 @@
 // 引用格式切换按钮点了文本不变、导出按钮点了没有任何请求——这些都是「页面看起来正常」的坏。
 // 路由验收（audit-site）对这类问题完全无感。
 //
-// ⚠️ 只点**只读**控件。目标默认是生产站点，页面上混着「执行合并」「停用任务」「驳回」这类
+// ⚠️ 只点**只读**控件。默认只检测本地整栈，页面上混着「执行合并」「停用任务」「驳回」这类
 // 真实写操作。因此本脚本**不按文案猜**、也不做「把看得见的按钮都点一遍」：
 // 每一项都由下面的 PROBES 白名单显式声明，点哪个控件、期望观察到什么，都写在代码里。
 // 新增只读控件后再往白名单里加一条；不在白名单里的控件永远不会被点。
@@ -20,26 +20,25 @@
 //   2. 控件不存在记「缺失」而**不**记通过。空集合判绿是这个仓库反复警惕的假绿；
 //      「这一页本该有筛选按钮却没有」正是要发现的东西。
 //   3. 控件存在但被禁用记「禁用」并附禁用原因（disabled 属性或页面上的提示文案）。
-//      禁用可能是正确的（比如没勾选就禁用批量导出），所以只报告、不判失败——
-//      但「本该可用却一直禁用」需要人看证据判断。
+//      这些探针在动作前先满足启用条件，仍然禁用时计为失败。
 //
 // 运行（在 tests/ui 下）：
 //   node audit-controls.mjs
 //   CN_WEB=http://127.0.0.1:5173 node audit-controls.mjs
 // 可覆盖：CN_CHROME / CN_WEB / CN_QUERY / CN_USER / CN_PASS / CN_OUT / CN_Q
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
+import { adminPassword, chromePath, expectedResponse, login } from './browser.js'
 
-const CHROME = process.env.CN_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const BASE = process.env.CN_WEB || 'http://127.0.0.1:5173'
 const QUERY = process.env.CN_QUERY || 'http://127.0.0.1:8083'
 const OUT = process.env.CN_OUT || fileURLToPath(new URL('./.audit/', import.meta.url))
 const USER = process.env.CN_USER || 'cnadmin'
-const PASS = process.env.CN_PASS || 'cn-admin-Dev-2026'
-// 检索用的关键词。取一个「结果够多但导出很快」的词：分页、全选、导出都需要有结果才验得出来，
-// 而空结果下这些控件全部被禁用，会得到一堆「禁用」的噪声。实测 climate 约 154 条。
-const Q = process.env.CN_Q || 'climate'
+const PASS = process.env.CN_PASS || adminPassword(BASE)
+// 翻页、全选和导出需要 11～5000 条结果，以免台账过小或命中导出上限。
+const Q = process.env.CN_Q || 'graph'
 
 mkdirSync(OUT, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -53,7 +52,7 @@ async function sampleIds() {
   return {
     achievementId: ach?.data?.items?.[0]?.id ?? '',
     scholarId: sch?.data?.items?.[0]?.scholarId ?? '',
-    scholars: (sch?.data?.items ?? []).map((s) => s.scholarId),
+    scholarName: sch?.data?.items?.[0]?.scholarName ?? '',
   }
 }
 const ids = await sampleIds()
@@ -63,8 +62,8 @@ console.log(
 
 // ---------------------------------- 浏览器 ----------------------------------
 const browser = await puppeteer.launch({
-  executablePath: CHROME,
-  headless: 'new',
+  executablePath: chromePath,
+  headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
   defaultViewport: { width: 1440, height: 1000 },
 })
@@ -79,15 +78,6 @@ try {
 }
 const bp = await browser.newPage()
 
-// 预期内的失败请求，理由与 audit-site.mjs 一致（未登录读会话、内部端点、无认领关系的可编辑视图）。
-const KNOWN = [
-  /\/core\/api\/v1\/auth\/me$/,
-  /\/api\/v1\/auth\/me$/,
-  /\/core\/internal\/v1\//,
-  /\/core\/api\/v1\/account\/scholars\/[^/]+\/profile$/,
-]
-const known = (t) => KNOWN.some((re) => re.test(t))
-
 /** 当前探针名，用于把控制台异常归到具体控件上。 */
 let currentProbe = 'startup'
 const softFindings = []
@@ -95,7 +85,6 @@ bp.on('console', (m) => {
   if (m.type() !== 'error') return
   const t = m.text()
   if (/Failed to load resource/.test(t)) return
-  if (known(t)) return
   softFindings.push({ probe: currentProbe, kind: 'console.error', text: t.slice(0, 240) })
 })
 bp.on('pageerror', (e) =>
@@ -105,7 +94,15 @@ bp.on('pageerror', (e) =>
 /** 每个探针独立收集的响应与失败：只统计「点这一下」引起的流量，不把上个探针的错算在它头上。 */
 let traffic = []
 bp.on('response', (r) => {
-  traffic.push({ status: r.status(), url: r.url() })
+  if (expectedResponse(r)) return
+  traffic.push({ status: r.status(), url: r.url(), method: r.request().method() })
+  if (r.status() >= 400) {
+    softFindings.push({ probe: currentProbe, kind: `http-${r.status()}`, text: new URL(r.url()).pathname })
+  }
+})
+
+bp.on('requestfailed', (r) => {
+  softFindings.push({ probe: currentProbe, kind: 'requestfailed', text: `${new URL(r.url()).pathname} ${r.failure()?.errorText}` })
 })
 
 const snap = () =>
@@ -136,7 +133,7 @@ const clickText = (labels) =>
     const main = document.querySelector('#main-content') || document.body
     const els = [...main.querySelectorAll('button, a.btn')]
     for (const el of els) {
-      const t = (el.textContent || '').trim()
+      const t = el.textContent?.trim() || el.getAttribute('aria-label') || ''
       if (!labels.includes(t)) continue
       const box = el.getBoundingClientRect()
       if (!box.width || !box.height) continue // 不可见的不点：用户点不到，点了也证明不了可用
@@ -153,53 +150,49 @@ const IN = '#main-content '
 /** 主内容区里某个选择器存在时返回 true。 */
 const has = (sel) => bp.evaluate((s) => !!document.querySelector(s), sel)
 
-const seenStatus = (re) => traffic.some((t) => re.test(t.url) && t.status < 400)
 const failures = () =>
-  traffic.filter((t) => t.status >= 400 && !known(t.url)).map((t) => `${t.status} ${t.url.slice(0, 140)}`)
+  traffic.filter((t) => t.status >= 400).map((t) => `${t.status} ${new URL(t.url).pathname}`)
 
-// ---------------------------------- 登录 ----------------------------------
-async function login() {
-  await bp.goto(`${BASE}/login`, { waitUntil: 'networkidle2', timeout: 45000 })
-  await sleep(700)
-  try {
-    await bp.type('#login-username', USER)
-    await bp.type('#login-password', PASS)
-    await Promise.all([
-      bp.waitForNavigation({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {}),
-      bp.click('button.btn.primary'),
-    ])
-    await sleep(1200)
-  } catch (e) {
-    return { ok: false, reason: e.message }
-  }
-  const me = await bp
-    .evaluate(() => fetch('/core/api/v1/auth/me', { credentials: 'include' }).then((r) => r.json()))
-    .catch(() => null)
-  const landed = await bp.evaluate(() => location.pathname)
-  return { ok: landed !== '/login', landed, username: me?.data?.username ?? '' }
+// 校验确切请求与筛选参数。列表恰好为空或内容相同时，文字差异不能证明筛选是否生效。
+function requested(path, params = {}) {
+  return traffic.some(({ status, url }) => {
+    const target = new URL(url)
+    return status >= 200 && status < 300 && target.pathname.endsWith(path) &&
+      Object.entries(params).every(([key, value]) => target.searchParams.get(key) === value)
+  })
 }
-const loginResult = await login()
-console.log(
-  `${loginResult.ok ? 'OK  ' : 'WARN'} 登录：${loginResult.ok ? `落在 ${loginResult.landed}（${loginResult.username}）` : loginResult.reason}`,
-)
+
+currentProbe = '登录'
+let loginResult
+try {
+  await login(bp, BASE, USER, PASS)
+  await bp.waitForNetworkIdle({ idleTime: 300, timeout: 20000 })
+  loginResult = { ok: true, landed: new URL(bp.url()).pathname, username: USER }
+} catch (error) {
+  loginResult = { ok: false, reason: error.message }
+}
+console.log(loginResult.ok ? 'OK   登录' : `FAIL 登录：${loginResult.reason}`)
 
 // ---------------------------------- 探针执行器 ----------------------------------
 const results = []
 
-async function probe({ page, name, act, check, settle = 1800 }) {
+async function probe({ page, name, act, check }) {
   currentProbe = `${page} :: ${name}`
-  await bp.goto(BASE + page, { waitUntil: 'networkidle2', timeout: 45000 }).catch(() => {})
-  await sleep(900)
-  const before = await snap()
+  let acted, before, after
   traffic = []
-  let acted
   try {
+    await bp.goto(BASE + page, { waitUntil: 'domcontentloaded', timeout: 45000 })
+    await bp.waitForSelector('#main-content > *', { timeout: 15000 })
+    await bp.waitForNetworkIdle({ idleTime: 250, timeout: 20000 })
+    before = await snap()
+    if (new URL(bp.url()).pathname !== new URL(page, BASE).pathname) throw new Error(`意外跳转至 ${before.url}`)
+    traffic = []
     acted = await act()
+    await bp.waitForNetworkIdle({ idleTime: 250, timeout: 20000 })
+    after = await snap()
   } catch (e) {
     acted = `err:${e.message}`
   }
-  await sleep(settle)
-  const after = await snap()
   const errs = failures()
 
   let verdict
@@ -231,15 +224,156 @@ async function probe({ page, name, act, check, settle = 1800 }) {
 
 const hit = (s, re) => re.test(s)
 
-// ---------------------------------- 检索页（11 项） ----------------------------------
+// 页面内探针只允许读取，不允许真正提交注册、账号变更、认领或投稿。
+// 目前 CSV、批量引用、审计和认领检索均走 GET。
+await bp.setRequestInterception(true)
+bp.on('request', (r) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(r.method())) return r.continue()
+  return r.abort('blockedbyclient')
+})
+
+await probe({
+  page: '/register',
+  name: '注册密码不一致提示',
+  act: async () => {
+    await bp.type('#reg-password', 'test-phrase-001')
+    await bp.type('#reg-password2', 'test-phrase-002')
+    await bp.keyboard.press('Tab')
+    return '输入两次不同密码'
+  },
+  check: (_, after) => ({
+    ok: /不一致|不相同/.test(after.text) && !traffic.some((r) => r.method === 'POST'),
+    detail: '确认密码不一致时行内提示，未发送注册请求',
+  }),
+})
+
+await probe({
+  page: '/portal/account',
+  name: '新口令不一致时拦截',
+  act: async () => {
+    await bp.type('#pwd-current', 'ui-check-current')
+    await bp.type('#pwd-new', 'ui-check-next-1')
+    await bp.type('#pwd-confirm', 'ui-check-next-2')
+    return '确认口令不一致'
+  },
+  check: async () => ({
+    ok: await has('#pwd-confirm[aria-invalid="true"]') && await has('#pwd-mismatch[role="alert"]') &&
+      await has('#pwd-submit:disabled'),
+    detail: '检查行内告警与提交禁用状态',
+  }),
+})
+
+await probe({
+  page: '/portal/account',
+  name: '邮箱验证码格式校验',
+  act: async () => {
+    if (await has('[aria-labelledby="email-title"] .badge.ok')) return 'verified'
+    await bp.type('#bind-email', 'ui-check@example.invalid')
+    await bp.type('#bind-email-code', '12345')
+    const blocked = await has('#bind-email-submit:disabled')
+    await bp.type('#bind-email-code', '6')
+    return { blocked }
+  },
+  check: async (_, after, action) => {
+    if (action === 'verified') {
+      return {
+        ok: after.text.includes('已验证') && !await has('#bind-email-request'),
+        status: '已绑定状态核验', detail: '已绑定邮箱，核对验证状态，未请求或提交验证码',
+      }
+    }
+    return {
+      ok: action.blocked && await has('#bind-email-submit:enabled') && !traffic.some((r) => r.method === 'POST'),
+      detail: '仅 6 位数字启用绑定按钮，未请求或提交验证码',
+    }
+  },
+})
+
+await probe({
+  page: '/portal/account',
+  name: '取消注销二次确认',
+  act: async () => {
+    if (!await has('#closure-open')) return null
+    await bp.type('#closure-reason', '只读巡检，取消操作')
+    await bp.click('#closure-open')
+    await bp.waitForSelector('#closure-dialog[open] #closure-confirm', { visible: true, timeout: 3000 })
+    const guarded = await has('#closure-dialog[open] #closure-submit:disabled')
+    await bp.click('#closure-dismiss')
+    return { guarded }
+  },
+  check: async (_, after, action) => ({
+    ok: action.guarded && !await has('#closure-dialog[open]') && !traffic.some((r) => r.method === 'POST'),
+    detail: '未输入确认文字时禁用提交，取消后返回账号设置',
+  }),
+})
+
+await probe({
+  page: '/portal',
+  name: '查找并选中学者',
+  act: async () => {
+    if (!ids.scholarName) return null
+    await bp.type('#claim-search', ids.scholarName)
+    await bp.click('#claim-search-form button[type=submit]')
+    const row = '#claim-results [data-scholar-id]'
+    await bp.waitForSelector(`${row} button`, { visible: true, timeout: 10000 })
+    const selected = await bp.$eval(row, (el) => el.dataset.scholarId)
+    await bp.click(`${row} button`)
+    return { selected }
+  },
+  check: async (_, after, { selected }) => ({
+    ok: Boolean(selected) && requested('/public/search/scholars', { q: ids.scholarName }) &&
+      (await bp.$eval('#claim-scholar', (el) => el.value)) === selected && await has('#claim-statement') &&
+      await has('#claim-form .selected a[href^="/scholars/"]'),
+    detail: '检索结果带入认领目标，未提交申请',
+  }),
+})
+
+await probe({
+  page: '/portal/submissions',
+  name: '切换四类成果专属字段',
+  act: async () => {
+    for (const [type, field] of [['PATENT', 'applicationNo'], ['PROJECT', 'projectNo'], ['AWARD', 'awardName'], ['PAPER', 'venue']]) {
+      const mode = `#sub-type-${type}`
+      await bp.click(mode)
+      await bp.waitForSelector(`#sub-${field}`, { visible: true, timeout: 3000 })
+      if (!await has(`${mode}[aria-pressed="true"]`)) throw new Error(`${type} 没有正确选中`)
+    }
+    return '四类成果'
+  },
+  check: async () => ({
+    ok: await has('#sub-submit') && !traffic.some((r) => r.method === 'POST'),
+    detail: '四组专属字段与选中状态一致，返回论文表单',
+  }),
+})
+
+await probe({
+  page: '/favorites',
+  name: '收藏列表与学者入口',
+  act: async () => {
+    const target = await bp.evaluate(() => {
+      const main = document.querySelector('#main-content')
+      const row = main.querySelector('.favorite-item')
+      const link = row ? row.querySelector('a[href^="/scholars/"]') : main.querySelector('a[href*="scope=scholars"]')
+      return link && link.getClientRects().length ? link.getAttribute('href') : null
+    })
+    if (!target) return null
+    await bp.click(`#main-content a[href="${target}"]`)
+    return { target }
+  },
+  check: (before, after, { target }) => ({
+    ok: after.url === target && before.text !== after.text,
+    detail: `从收藏列表或空态跳转到 ${after.url}`,
+  }),
+})
+
+// ---------------------------------- 检索页（12 项） ----------------------------------
 const SEARCH = `/search?q=${encodeURIComponent(Q)}`
 
 await probe({
   page: SEARCH,
   name: '切换作用域到学者',
-  act: () => clickText(['学者']),
+  act: () => clickText(['学者', '找学者']),
   check: (b, a) => ({
-    ok: a.url.includes('scope=scholars') && a.text !== b.text,
+    ok: a.url.includes('scope=scholars') && a.text !== b.text && requested('/public/search/scholars'),
     detail: a.url.includes('scope=scholars')
       ? `地址写入 scope=scholars，正文由 ${b.text.length} 字变为 ${a.text.length} 字`
       : `点击后地址没有 scope=scholars，实际 ${a.url}`,
@@ -249,9 +383,9 @@ await probe({
 await probe({
   page: `${SEARCH}&scope=scholars`,
   name: '切回成果作用域',
-  act: () => clickText(['成果']),
+  act: () => clickText(['成果', '成果检索']),
   check: (b, a) => ({
-    ok: !a.url.includes('scope=scholars'),
+    ok: !a.url.includes('scope=scholars') && requested('/public/search/achievements'),
     detail: a.url.includes('scope=scholars') ? `仍是学者作用域，地址 ${a.url}` : `已回到成果作用域（${a.url}）`,
   }),
 })
@@ -259,10 +393,11 @@ await probe({
 await probe({
   page: SEARCH,
   name: '展开筛选条件',
-  act: () => clickText(['筛选条件']),
+  act: () => clickText(['筛选条件', '高级筛选']),
   check: async (b, a) => {
-    const shown = await has(`${IN}#tp`)
-    return { ok: shown, detail: shown ? '类型／年份／机构／领域四个筛选控件已出现' : '点击后筛选区没有渲染出来' }
+    const shown = await has(`${IN}#tp`) && await has(`${IN}#org`) && await has(`${IN}#topic`) &&
+      (await has(`${IN}#yf`) || await has(`${IN}.cn-composer button[aria-expanded]`))
+    return { ok: shown, detail: shown ? '类型／年份／机构／领域筛选入口已出现' : '点击后筛选区没有渲染出来' }
   },
 })
 
@@ -270,8 +405,8 @@ await probe({
   page: SEARCH,
   name: '类型筛选并应用',
   act: async () => {
-    const opened = await clickText(['筛选条件'])
-    if (opened !== '筛选条件') return opened
+    const opened = await clickText(['筛选条件', '高级筛选'])
+    if (!['筛选条件', '高级筛选'].includes(opened)) return opened
     await sleep(500)
     const value = await bp.evaluate((s) => {
       const el = document.querySelector(s)
@@ -283,8 +418,9 @@ await probe({
     const applied = await clickText(['应用筛选'])
     return applied === '应用筛选' ? { applied: value } : applied
   },
-  check: (b, a) => {
-    const ok = /type=/.test(a.url) && a.text !== b.text
+  check: (b, a, { applied }) => {
+    const ok = new URL(a.url, BASE).searchParams.get('type') === applied && a.text !== b.text &&
+      requested('/public/search/achievements', { type: applied })
     return {
       ok,
       detail: ok
@@ -295,11 +431,11 @@ await probe({
 })
 
 await probe({
-  page: `${SEARCH}&type=paper`,
+  page: `${SEARCH}&type=PAPER`,
   name: '重置筛选条件',
   act: () => clickText(['重置']),
   check: (b, a) => ({
-    ok: !/type=|yearFrom=|organization=|topic=/.test(a.url),
+    ok: !/type=|yearFrom=|yearTo=|organization=|topic=/.test(a.url) && requested('/public/search/achievements'),
     detail: /type=/.test(a.url) ? `重置后条件仍在：${a.url}` : `条件已清空（${a.url}）`,
   }),
 })
@@ -325,7 +461,7 @@ await probe({
   check: (b, a, acted) => {
     // 排序必须写进地址栏（页面把条件当唯一真相来源），否则分享出去的链接会丢排序。
     const want = acted?.sort
-    const ok = want ? a.url.includes(`sort=${encodeURIComponent(want)}`) : false
+    const ok = want && a.url.includes(`sort=${encodeURIComponent(want)}`) && requested('/public/search/achievements', { sort: want })
     return { ok, detail: ok ? `排序 ${want} 已写入地址栏` : `地址里没有 sort=${want}（实际 ${a.url}）` }
   },
 })
@@ -335,7 +471,8 @@ await probe({
   name: '翻到下一页',
   act: () => clickText(['下一页']),
   check: (b, a) => {
-    const ok = /page=2/.test(a.url) && b.text !== a.text
+    const ok = new URL(a.url, BASE).searchParams.get('page') === '2' && b.text !== a.text &&
+      requested('/public/search/achievements', { q: Q, page: '2' })
     return { ok, detail: ok ? '地址写入 page=2，结果列表已更换' : `翻页未生效（实际 ${a.url}）` }
   },
 })
@@ -389,7 +526,7 @@ await probe({
   act: () => clickText(['导出 CSV']),
   check: (b, a) => {
     // 导出走 fetch（拿到 blob 再触发下载），所以成功与否看请求状态，不看有没有落盘。
-    const exported = seenStatus(/export/i)
+    const exported = requested('/search/achievements/export', { q: Q })
     const settled = hit(a.text, /导出 CSV/)
     return {
       ok: exported && settled,
@@ -398,7 +535,6 @@ await probe({
         : `点下去没有发出导出请求（按钮文案：${settled ? '已复原' : '仍在导出中'}）`,
     }
   },
-  settle: 6000,
 })
 
 await probe({
@@ -416,7 +552,7 @@ await probe({
     return run === '导出引用' ? '导出引用' : run
   },
   check: (b, a) => {
-    const ok = seenStatus(/citation/i)
+    const ok = requested('/public/citations/batch', { format: 'bibtex' }) && a.text.includes('导出引用')
     return {
       ok,
       detail: ok
@@ -424,37 +560,33 @@ await probe({
         : `点下去没有发出引用导出请求（正文里是否出现报错：${hit(a.text, /失败|错误/) ? '是' : '否'}）`,
     }
   },
-  settle: 5000,
 })
 
 // ---------------------------------- 成果详情：引用格式（2 项） ----------------------------------
 if (ids.achievementId) {
   const DETAIL = `/achievements/${ids.achievementId}`
+  // 新版引用面板经 Teleport 放在 body 的 dialog 下，旧版直接内嵌在详情正文中。
+  async function openCitation() {
+    const tabs = '[aria-label="引用格式"] button[role="tab"]'
+    if (await has(`#main-content ${tabs}`)) return '#main-content'
+    if (await clickText(['导出引用']) !== '导出引用') throw new Error('找不到引用面板入口')
+    const modal = 'dialog[data-testid="citation-modal"][open]'
+    await bp.waitForSelector(`${modal} ${tabs}`, { visible: true, timeout: 5000 })
+    return modal
+  }
   await probe({
     page: DETAIL,
     name: '逐一切换引用格式',
     act: async () => {
-      const n = await bp.evaluate(
-        (s) => document.querySelectorAll(`${s} [aria-label="引用格式"] button[role="tab"]`).length,
-        '#main-content',
-      )
+      const scope = await openCitation()
+      const tabs = await bp.$$(`${scope} [aria-label="引用格式"] button[role="tab"]`)
+      const n = tabs.length
       if (!n) return null
       const texts = []
-      for (let i = 0; i < n; i += 1) {
-        await bp.evaluate(
-          (idx, s) => {
-            document.querySelectorAll(`${s} [aria-label="引用格式"] button[role="tab"]`)[idx].click()
-          },
-          i,
-          '#main-content',
-        )
-        await sleep(420)
-        texts.push(
-          await bp.evaluate(
-            (s) => (document.querySelector(`${s} pre.pre`)?.textContent ?? '').trim().slice(0, 400),
-            '#main-content',
-          ),
-        )
+      for (const tab of tabs) {
+        await tab.click()
+        if (!await tab.evaluate((el) => el.getAttribute('aria-selected') === 'true')) throw new Error('引用格式没有选中')
+        texts.push(await bp.$eval(`${scope} pre.pre[aria-live]`, (el) => el.innerText.trim()))
       }
       return { count: n, texts }
     },
@@ -462,7 +594,7 @@ if (ids.achievementId) {
       const empty = acted.texts.filter((t) => !t).length
       const distinct = new Set(acted.texts).size
       return {
-        ok: empty === 0 && distinct >= Math.min(2, acted.count),
+        ok: empty === 0 && acted.count >= 4 && distinct === acted.count,
         detail:
           `切换 ${acted.count} 种格式：空文本 ${empty} 个、互不相同 ${distinct} 种` +
           (empty ? `；空的是第 ${acted.texts.map((t, i) => (t ? null : i + 1)).filter(Boolean).join(',')} 个` : ''),
@@ -473,13 +605,19 @@ if (ids.achievementId) {
   await probe({
     page: DETAIL,
     name: '复制引用文本',
-    act: () => clickText(['复制']),
-    check: async (b, a) => {
-      const note = await bp.evaluate(() => {
-        const ps = [...document.querySelectorAll('p')]
+    act: async () => {
+      const scope = await openCitation()
+      const button = `${scope} [aria-label="引用格式"] button:not([role="tab"])`
+      if (!await has(button)) return null
+      await bp.click(button)
+      return scope
+    },
+    check: async (b, a, scope) => {
+      const note = await bp.evaluate((root) => {
+        const ps = [...document.querySelectorAll(`${root} p`)]
         const p = ps.find((x) => /已复制|剪贴板/.test(x.textContent || ''))
         return p ? p.textContent.trim() : ''
-      })
+      }, scope)
       if (/已复制/.test(note)) return { ok: true, detail: `页面提示「${note}」` }
       if (/剪贴板/.test(note)) {
         // 站点以 http 暴露（不是 HTTPS），浏览器按规范把 window.isSecureContext 置为 false，
@@ -501,16 +639,17 @@ if (ids.scholarId) {
     page: `/network?scholarId=${encodeURIComponent(ids.scholarId)}`,
     name: '重新加载关系网络',
     act: async () => {
-      await bp.select(`${IN}#depth`, '1').catch(() => {})
+      await bp.select(`${IN}#depth`, '1')
       const clicked = await clickText(['加载网络'])
       return clicked
     },
     check: async (b, a) => {
-      const nodes = await bp.evaluate(() => document.querySelectorAll('svg circle').length)
+      const nodes = await bp.evaluate(() => document.querySelectorAll('#main-content .graph-wrap svg circle').length)
       const danger = await bp.evaluate(
         () => document.querySelector('.notice.danger')?.textContent?.trim().slice(0, 80) ?? '',
       )
-      const ok = seenStatus(/graph/i) && !danger
+      const ok = requested('/network/graph', { scholarId: ids.scholarId, depth: '1' }) && !danger &&
+        (nodes > 0 || await has('#main-content .empty'))
       return {
         ok,
         detail: danger
@@ -518,8 +657,9 @@ if (ids.scholarId) {
           : `图请求成功，画布上 ${nodes} 个节点${nodes === 0 ? '（该学者没有合作关系数据，属数据现状）' : ''}`,
       }
     },
-    settle: 3500,
   })
+} else {
+  results.push({ page: '/network', name: '重新加载关系网络', status: '无法验证', ok: false, detail: '未取到学者标识' })
 }
 
 // ---------------------------------- 通知（2 项） ----------------------------------
@@ -538,9 +678,13 @@ await probe({
     await bp.select(sel, alt)
     return { kind: alt }
   },
-  check: (b, a, acted) => ({
-    ok: a.text !== b.text,
-    detail: a.text !== b.text ? `按「${acted.kind}」筛选后列表已变化` : '切换筛选后列表内容没有任何变化',
+  check: async (b, a, acted) => ({
+    ok: requested('/api/v1/notifications', { kind: acted.kind }) && await bp.evaluate(() => {
+      const label = document.querySelector('.notif-kind').selectedOptions[0].textContent.trim()
+      const rows = [...document.querySelectorAll('.notif-item')]
+      return rows.length > 0 && rows.every((row) => row.querySelector('.meta').innerText.includes(label))
+    }),
+    detail: `按「${acted.kind}」重新读取通知`,
   }),
 })
 
@@ -548,9 +692,10 @@ await probe({
   page: '/notifications',
   name: '只看未读切换',
   act: () => clickText(['只看未读', '显示全部通知']),
-  check: (b, a, acted) => ({
-    ok: a.text !== b.text,
-    detail: a.text !== b.text ? `点了「${acted}」，列表已变化` : `点了「${acted}」但列表没有变化`,
+  check: async (b, a, acted) => ({
+    ok: requested('/api/v1/notifications', { unreadOnly: 'true' }) && a.text.includes('显示全部通知') &&
+      !await has('.notif-item:not(.unread)') && await has('.notif-toolbar [aria-pressed="true"]'),
+    detail: `点击「${acted}」后应仅请求未读通知，并提供返回全部的操作`,
   }),
 })
 
@@ -561,7 +706,7 @@ await probe({
   act: async () => {
     // 必须限定主内容区：页头「数据口径」下拉也是 <select>，取第一个会取到它，
     // 于是「按对象类型筛选」变成「换数据口径」，表格内容当然也跟着变——测的却不是这件事。
-    const sel = `${IN}select`
+    const sel = `${IN}select:has(option[value=ACHIEVEMENT])`
     const exists = await has(sel)
     if (!exists) return null
     const value = await bp.evaluate((s) => {
@@ -575,45 +720,64 @@ await probe({
     return clicked === '查询' ? { value } : clicked
   },
   check: (b, a, acted) => {
-    // 审计查询是 POST，但语义只读（不改任何记录）。判定看请求成功且结果区有响应。
-    const ok = seenStatus(/audit/i) && a.text !== b.text
-    return { ok, detail: ok ? `按对象类型「${acted.value}」查询已返回结果` : `查询没有产生结果变化或请求未成功` }
+    const ok = requested('/admin/core/audit', { targetType: acted.value })
+    return { ok, detail: ok ? `按对象类型「${acted.value}」查询已返回结果` : `审计请求未成功或未传入所选对象类型` }
   },
-  settle: 3000,
 })
 
 // ---------------------------------- 关键词热点（1 项） ----------------------------------
 await probe({
   page: '/hotspots',
   name: '统计热点',
-  act: () => clickText(['统计热点']),
-  check: (b, a, acted) => {
-    const ok = a.text !== b.text
-    return { ok, detail: ok ? `点击「${acted}」后统计结果区已更新` : '点击后页面没有任何变化' }
+  act: async () => {
+    await bp.type('#hs-from', '2020')
+    return clickText(['统计热点'])
   },
-  settle: 3000,
+  check: (b, a, acted) => {
+    const ok = requested('/analytics/keywords', { yearFrom: '2020' })
+    return { ok, detail: ok ? `点击「${acted}」后按 2020 年起统计` : '统计请求未成功或未传入年份' }
+  },
 })
 
 // ---------------------------------- 门户贡献（1 项） ----------------------------------
 await probe({
   page: '/portal/contributions',
-  name: '切换学者门户',
+  name: '学者门户选择及认领入口',
   act: async () => {
     const sel = `${IN}#portal-pick`
     const opts = await bp.evaluate((s) => {
       const el = document.querySelector(s)
       return el ? [...el.options].map((o) => o.value) : []
     }, sel)
-    // 只有一个门户时切不动，属正常：记「跳过」而不是「通过」。
-    if (opts.length < 2) return opts.length === 1 ? 'single' : null
+    if (opts.length === 0) {
+      // 无授权时只有申请入口。实际访问该入口并确认能检索，不把缺少选择器误报为故障。
+      const link = `${IN}a[href="/portal"]`
+      if (!await has(link)) return null
+      await bp.click(link)
+      return 'claim'
+    }
+    if (opts.length === 1) return 'single'
     await bp.select(sel, opts[1])
     return { picked: opts[1] }
   },
-  check: (b, a, acted) => {
-    if (acted === 'single') return { ok: true, detail: '该账号只有一个生效门户，切换无意义（已核对下拉存在）' }
-    return { ok: a.text !== b.text, detail: a.text !== b.text ? `已切换到 ${acted.picked}，参与关系列表随之变化` : '切换门户后内容没有变化' }
+  check: async (b, a, acted) => {
+    if (acted === 'claim') return {
+      ok: b.text.includes('没有生效的学者门户') && a.url === '/portal' && await has('#claim-search'),
+      status: '无授权入口核验',
+      detail: '无已授权门户，核对认领入口及其落地表单，未执行多门户切换',
+    }
+    const selected = await bp.$eval('#portal-pick', (el) => el.value)
+    const bound = await bp.$eval('#contribution-list', (el) => el.dataset.portalId)
+    if (acted === 'single') return {
+      ok: Boolean(selected) && selected === bound,
+      status: '单门户核验',
+      detail: '只有一个生效门户，核对所选门户与结果区绑定，未执行多门户切换',
+    }
+    return {
+      ok: selected === acted.picked && bound === selected && requested('/account/contributions', { scholarId: selected }),
+      detail: '检查所选门户、请求参数和结果区绑定',
+    }
   },
-  settle: 3000,
 })
 
 await browser.close()
@@ -642,7 +806,7 @@ const report = {
   results,
   softFindings,
 }
-writeFileSync(`${OUT}/controls.json`, JSON.stringify(report, null, 2))
+writeFileSync(join(OUT, 'controls.json'), JSON.stringify(report, null, 2))
 
 const md = [
   `# 只读控件验收（${BASE}）`,
@@ -673,7 +837,7 @@ const md = [
   '',
   ...(softFindings.length === 0 ? ['无'] : softFindings.map((f) => `- [${f.probe}] ${f.kind}：${f.text}`)),
 ].join('\n')
-writeFileSync(`${OUT}/controls.md`, md)
+writeFileSync(join(OUT, 'controls.md'), md)
 
-console.log(`\n报告：${OUT}/controls.md`)
-process.exit(bad.length === 0 ? 0 : 1)
+console.log(`\n报告：${join(OUT, 'controls.md')}`)
+process.exitCode = loginResult.ok && !bad.length && !softFindings.length ? 0 : 1
