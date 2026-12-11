@@ -1,344 +1,191 @@
 <script setup lang="ts">
-/**
- * 通知中心（ADR-003）。
- *
- * 四条原则：
- *  1. 只读服务端写好的结论与去向，不在前端拼措辞——通知文案是后端业务动作的一部分，
- *     与审计、台账同一批生成，前端二创会造成两处不一致；
- *  2. refType/refId 是可选字段：撤权类通知没有单一跳转目标，服务端可能不下发这两个字段
- *     （non_null 序列化会把 null 省略掉），这里同时挡 undefined 与 null；
- *  3. 「全部已读」作用于服务端本人的**全部**未读，不只是当前这一页。早期版本只处理已加载的
- *     列表，结果是「点了全部已读，未读数还是 30」——用户以为按钮坏了。分页不该改变按钮语义。
- *  4. 「移除」是归档不是删除：服务端保留数据供审计，只是不再出现在这个账号的列表与未读数里。
- *     因此这里措辞用「移除」，且在操作前明确告诉用户「不可恢复显示」，不假装是删除。
- */
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import { notificationApi, type NotificationItem } from '@/api'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import { describeError } from '@/composables/useAsync'
 
 const PAGE = 20
-
+const labels: Record<string, string> = {
+  CLAIM_DECIDED: '认领裁决', PORTAL_CHANGE_DECIDED: '门户变更', ACHIEVEMENT_MERGED: '成果合并',
+  RELATION_DECIDED: '关系裁决', SOURCE_LICENSE_REVOKED: '许可撤销', SOURCE_LICENSE_RESTORED: '许可恢复',
+  SUBMISSION_DECIDED: '提交裁决', SYSTEM_ANNOUNCEMENT: '系统公告',
+}
 const unreadOnly = ref(false)
 const kindFilter = ref('')
 const kinds = ref<string[]>([])
 const items = ref<NotificationItem[]>([])
+const unread = ref<number | null>(null)
 const exhausted = ref(false)
 const loading = ref(false)
-const busy = ref('')
+const busy = ref(false)
+const locked = computed(() => loading.value || busy.value)
 const error = ref('')
 const errorCode = ref('')
-const actionNote = ref('')
+const feedback = ref('')
+const actionError = ref('')
+const kindsFailed = ref(false)
 
-/** 未读徽标（导航上显示的数字）。列表页操作后主动刷新，避免等下一次轮询。 */
-const unread = ref<number | null>(null)
-
-async function refreshUnread() {
-  try {
-    unread.value = (await notificationApi.unreadCount()).unreadCount
-  } catch {
-    unread.value = null
-  }
+async function refreshMeta() {
+  const [count, types] = await Promise.allSettled([notificationApi.unreadCount(), notificationApi.kinds()])
+  unread.value = count.status === 'fulfilled' ? count.value.unreadCount : null
+  kindsFailed.value = types.status === 'rejected'
+  if (types.status === 'fulfilled') kinds.value = types.value.kinds ?? []
 }
 
-async function loadKinds() {
-  try {
-    kinds.value = (await notificationApi.kinds()).kinds ?? []
-  } catch {
-    // 拿不到类型清单只是筛选下拉少几项，不影响列表本身，因此不报错。
-    kinds.value = []
-  }
-}
-
-async function load(reset: boolean) {
+async function load(reset = true) {
+  if (loading.value) return
   loading.value = true
-  error.value = ''
-  errorCode.value = ''
+  error.value = errorCode.value = actionError.value = feedback.value = ''
+  if (reset) items.value = []
   try {
-    const page = await notificationApi.list({
-      unreadOnly: unreadOnly.value,
-      kind: kindFilter.value || undefined,
-      limit: PAGE,
-      offset: reset ? 0 : items.value.length,
-    })
-    items.value = reset ? page.items : [...items.value, ...page.items]
+    const [page] = await Promise.all([
+      notificationApi.list({
+        unreadOnly: unreadOnly.value, kind: kindFilter.value || undefined,
+        limit: PAGE, offset: items.value.length,
+      }),
+      reset ? refreshMeta() : undefined,
+    ])
+    items.value.push(...page.items)
     exhausted.value = page.items.length < PAGE
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
-    errorCode.value = ''
+    const detail = describeError(cause)
+    if (!reset) actionError.value = '加载更多失败，请重试。' + detail.message
+    else {
+      error.value = detail.message
+      errorCode.value = detail.code
+    }
   } finally {
     loading.value = false
   }
 }
 
-async function reload() {
-  items.value = []
-  exhausted.value = false
-  actionNote.value = ''
-  await Promise.all([load(true), refreshUnread(), loadKinds()])
-}
-
-async function toggleFilter() {
+function toggleFilter() {
   unreadOnly.value = !unreadOnly.value
-  await reload()
+  load()
 }
 
-async function changeKind(event: Event) {
-  kindFilter.value = (event.target as HTMLSelectElement).value
-  await reload()
-}
-
-const unreadInView = computed(() => items.value.filter((item) => !item.read).length)
-
-async function markOne(item: NotificationItem) {
-  if (item.read || busy.value) return
-  busy.value = item.id
+async function update(action: 'read' | 'archive', item?: NotificationItem) {
+  if (locked.value) return
+  if (action === 'archive') {
+    const prompt = item
+      ? (item.read ? '归档这条通知？' : '这条通知尚未阅读，仍要归档吗？')
+      : '归档所有类型中已读的通知？未读通知将保留。'
+    if (!window.confirm(prompt + '归档后无法恢复显示。')) return
+  }
+  busy.value = true
+  actionError.value = feedback.value = ''
   try {
-    await notificationApi.markRead([item.id])
-    item.read = true
-    await refreshUnread()
+    if (!item) {
+      // 批量操作针对账号的全部通知，筛选条件及当前页不改变服务端的作用范围。
+      const message = action === 'read'
+        ? '已将 ' + (await notificationApi.markAllRead()).markedRead + ' 条通知标为已读。'
+        : '已归档 ' + (await notificationApi.archiveAllRead()).archived + ' 条已读通知。'
+      await load()
+      feedback.value = message
+      return
+    }
+    if (action === 'read') {
+      await notificationApi.markRead([item.id])
+      item.read = true
+    } else {
+      await notificationApi.archive([item.id])
+    }
+    if (action === 'archive' || unreadOnly.value) {
+      items.value = items.value.filter(row => row.id !== item.id)
+    }
+    if (!items.value.length && !exhausted.value) await load()
+    else await refreshMeta()
+    feedback.value = action === 'read' ? '已标为已读。' : '已归档这条通知。'
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
+    actionError.value = describeError(cause).message
   } finally {
-    busy.value = ''
+    busy.value = false
   }
 }
 
-/** 全部已读：服务端全量处理，返回实际影响条数，前端据此给一句确认。 */
-async function markAllRead() {
-  if (busy.value) return
-  busy.value = 'all-read'
-  actionNote.value = ''
-  try {
-    const result = await notificationApi.markAllRead()
-    items.value = items.value.map((item) => ({ ...item, read: true }))
-    await refreshUnread()
-    actionNote.value =
-      result.markedRead === 0 ? '没有未读通知需要处理。' : `已把 ${result.markedRead} 条标记为已读。`
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function removeOne(item: NotificationItem) {
-  if (busy.value) return
-  // 移除不可恢复显示：先确认。未读的额外提醒一句，避免把没看过的消息清掉。
-  const hint = item.read
-    ? '从列表移除这条通知？移除后不再显示（数据仍保留供审计）。'
-    : '这条通知还没读，移除后不会再有提示，也不再显示。确定移除？'
-  if (!window.confirm(hint)) return
-  busy.value = item.id
-  actionNote.value = ''
-  try {
-    const result = await notificationApi.archive([item.id])
-    items.value = items.value.filter((row) => row.id !== item.id)
-    await refreshUnread()
-    actionNote.value = result.note ?? '已从列表移除。'
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function clearRead() {
-  if (busy.value) return
-  if (!window.confirm('把已读通知全部从列表移除？未读的会保留。')) return
-  busy.value = 'clear-read'
-  actionNote.value = ''
-  try {
-    const result = await notificationApi.archiveAllRead()
-    await reload()
-    actionNote.value =
-      result.archived === 0 ? '没有可移除的已读通知。' : `已移除 ${result.archived} 条已读通知。`
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
-  } finally {
-    busy.value = ''
-  }
-}
-
-/** kind → 展示标签。服务端 kind 是稳定枚举，前端只负责选词。 */
-function kindLabel(kind: string): string {
-  switch (kind) {
-    case 'CLAIM_DECIDED':
-      return '认领裁决'
-    case 'PORTAL_CHANGE_DECIDED':
-      return '门户变更'
-    case 'ACHIEVEMENT_MERGED':
-      return '成果合并'
-    case 'RELATION_DECIDED':
-      return '关系裁决'
-    case 'SOURCE_LICENSE_REVOKED':
-      return '许可撤销'
-    case 'SOURCE_LICENSE_RESTORED':
-      return '许可恢复'
-    case 'SUBMISSION_DECIDED':
-      return '提交裁决'
-    case 'SYSTEM_ANNOUNCEMENT':
-      return '系统公告'
-    default:
-      return kind
-  }
-}
-
-function timeLabel(iso: string): string {
-  const at = new Date(iso)
-  if (Number.isNaN(at.getTime())) return iso
-  return at.toLocaleString()
-}
-
-/** 跳转去向：按 refType 决定。没有 ref 的通知（如撤权批次、系统公告）就没有链接。 */
-function targetOf(item: NotificationItem): { name: string; params: Record<string, string> } | null {
-  if (!item.refType || !item.refId) return null
+function targetOf(item: NotificationItem) {
+  if (!item.refId) return
   if (item.refType === 'SCHOLAR') return { name: 'scholar', params: { id: item.refId } }
   if (item.refType === 'ACHIEVEMENT') return { name: 'achievement', params: { id: item.refId } }
-  return null
 }
 
-onMounted(async () => {
-  await Promise.all([load(true), refreshUnread(), loadKinds()])
-})
+onMounted(() => load())
 </script>
 
 <template>
-  <div>
-    <h1>通知</h1>
-    <p class="small faint" style="margin-top: 0">
-      站内通知只来自平台的业务动作（认领裁决、成果合并、关系裁决、来源许可变更、管理员公告），
-      用户之间不能互发。通知不是正式送达文书，重要决定同时可在对应页面查询。
-    </p>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h2>通知列表</h2>
-        <span class="tiny faint">
-          {{ unread === null ? '未读数未知' : `未读 ${unread} 条` }}
-        </span>
+  <section class="inbox">
+    <header>
+      <h1>通知</h1>
+      <span class="count" aria-live="polite">{{ unread === null ? '未读数未知' : '未读 ' + unread + ' 条' }}</span>
+    </header>
+    <p>查看审核结果、档案变更和系统公告。批量操作适用于所有类型和所有分页。</p>
+    <div class="messages">
+      <div class="notif-toolbar">
+        <select v-model="kindFilter" class="notif-kind" aria-label="通知类型" :disabled="locked" @change="load()">
+          <option value="">全部类型</option>
+          <option v-if="kindFilter && !kinds.includes(kindFilter)" :value="kindFilter">{{ labels[kindFilter] || kindFilter }}</option>
+          <option v-for="kind in kinds" :key="kind" :value="kind">{{ labels[kind] || kind }}</option>
+        </select>
+        <button class="btn" :disabled="locked" :aria-pressed="unreadOnly" @click="toggleFilter">
+          {{ unreadOnly ? '显示全部通知' : '只看未读' }}
+        </button>
+        <button class="btn" :disabled="locked || unread === 0" @click="update('read')">全部标为已读</button>
+        <button class="btn" :disabled="locked" @click="update('archive')">归档已读</button>
       </div>
-      <div class="panel-body">
-        <div class="notif-toolbar">
-          <select class="notif-kind" :value="kindFilter" @change="changeKind">
-            <option value="">全部类型</option>
-            <option v-for="kind in kinds" :key="kind" :value="kind">
-              {{ kindLabel(kind) }}
-            </option>
-          </select>
-          <button class="btn small" :disabled="busy !== ''" @click="toggleFilter">
-            {{ unreadOnly ? '显示全部通知' : '只看未读' }}
-          </button>
-          <button
-            class="btn small"
-            :disabled="busy !== '' || (unread ?? 0) === 0"
-            @click="markAllRead"
-          >
-            全部标为已读
-          </button>
-          <button class="btn small" :disabled="busy !== ''" @click="clearRead">清空已读</button>
-          <span v-if="unreadInView > 0" class="tiny faint">本页未读 {{ unreadInView }} 条</span>
-        </div>
-
-        <p v-if="actionNote" class="tiny faint" style="margin: 8px 0 0">{{ actionNote }}</p>
-
-        <AsyncBlock
-          :loading="loading"
-          :error="error"
-          :error-code="errorCode"
-          :empty="items.length === 0"
-          :empty-text="
-            unreadOnly
-              ? '没有未读通知。'
-              : kindFilter
-                ? '这个类型下还没有通知。'
-                : '还没有通知。发生与你相关的业务动作时会出现在这里。'
-          "
-        >
-          <ul class="notif-list" style="list-style: none; margin: 12px 0 0; padding: 0">
-            <li
-              v-for="item in items"
-              :key="item.id"
-              class="notif-item"
-              :class="{ unread: !item.read }"
-            >
-              <div class="notif-meta">
-                <strong v-if="!item.read" aria-label="未读">●</strong>
-                <span class="tiny faint">{{ kindLabel(item.kind) }}</span>
-                <span class="small dim">{{ timeLabel(item.createdAt) }}</span>
-              </div>
-              <p class="notif-title">{{ item.title }}</p>
-              <p class="small notif-body">{{ item.body }}</p>
-              <div class="notif-actions">
-                <RouterLink
-                  v-if="targetOf(item)"
-                  class="small"
-                  :to="{ name: targetOf(item)!.name, params: targetOf(item)!.params }"
-                  >查看关联对象</RouterLink
-                >
-                <button
-                  v-if="!item.read"
-                  class="btn small"
-                  :disabled="busy !== ''"
-                  @click="markOne(item)"
-                >
-                  标记已读
-                </button>
-                <button class="btn small" :disabled="busy !== ''" @click="removeOne(item)">
-                  移除
-                </button>
-              </div>
-            </li>
-          </ul>
-          <div v-if="!exhausted" style="margin-top: 12px">
-            <button class="btn" :disabled="loading" @click="load(false)">加载更多</button>
+      <p v-if="kindsFailed || (unread === null && !loading && !error)" role="status">
+        {{ kindsFailed ? '通知分类暂时不可用。' : '未能获取未读数。' }}
+        <button class="btn" :disabled="locked" @click="load()">重新读取</button>
+      </p>
+      <p v-if="feedback" role="status">{{ feedback }}</p>
+      <p v-if="actionError" role="alert">{{ actionError }}</p>
+      <AsyncBlock :loading="loading && !items.length" :error="error" :error-code="errorCode"
+        :empty="!items.length" :empty-text="unreadOnly ? '当前没有未读通知。' : kindFilter ? '这个类型下还没有通知。' : '还没有通知。'"
+        @retry="load()">
+        <article v-for="item in items" :key="item.id" class="notif-item" :class="{ unread: !item.read }">
+          <div class="meta">
+            <span v-if="!item.read" class="dot" role="img" aria-label="未读"></span>
+            {{ labels[item.kind] || item.kind }}
+            <time :datetime="item.createdAt">{{ new Date(item.createdAt).toLocaleString() }}</time>
           </div>
-          <p v-else-if="items.length > 0" class="tiny faint" style="margin-top: 12px">没有更多了。</p>
-        </AsyncBlock>
-      </div>
+          <h2>{{ item.title }}</h2>
+          <p class="body">{{ item.body }}</p>
+          <div class="actions">
+            <RouterLink v-if="targetOf(item)" :to="targetOf(item)!">查看关联对象</RouterLink>
+            <button v-if="!item.read" class="btn" :disabled="locked" @click="update('read', item)">标记已读</button>
+            <button class="btn" :disabled="locked" @click="update('archive', item)">归档</button>
+          </div>
+        </article>
+        <footer>
+          <button v-if="!exhausted" class="btn" :disabled="locked" @click="load(false)">{{ loading ? '正在加载…' : '加载更多' }}</button>
+          <span v-else>没有更多通知了</span>
+        </footer>
+      </AsyncBlock>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.notif-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-
-.notif-kind {
-  min-width: 140px;
-  padding: 4px 8px;
-}
-
-.notif-item {
-  border-top: 1px solid var(--line, #ddd);
-  padding: 12px 4px;
-}
-
-.notif-meta {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
-}
-
-.notif-title {
-  margin: 6px 0 4px;
-  font-weight: 600;
-}
-
-.notif-body {
-  margin: 0 0 6px;
-  white-space: pre-wrap;
-}
-
-.notif-actions {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
-}
+.inbox { max-width: 880px; margin: 0 auto; overflow-wrap: anywhere; }
+header, .notif-toolbar, .actions, .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+h1 { margin: 0; font-size: 26px; }
+.count { border-radius: 20px; padding: 3px 10px; background: var(--cn-accent-tint); color: var(--cn-accent); font-size: 13px; }
+p { margin: 8px 0 0; color: var(--cn-ink-muted); }
+.messages { margin-top: 24px; padding: 0 clamp(16px, 3vw, 24px); background: var(--cn-surface); border: 1px solid var(--cn-hairline); border-radius: 12px; }
+.notif-toolbar { padding: 20px 0; }
+.notif-kind { width: auto; max-width: 100%; min-width: 136px; margin-right: auto; }
+.btn, .notif-kind { height: 38px; font-size: 14px; border-radius: 8px; }
+.btn[aria-pressed=true] { background: var(--cn-accent-tint); color: var(--cn-accent); border-color: var(--cn-accent); }
+.messages > p { margin: 0 0 16px; color: var(--cn-accent); }
+.messages > [role=alert] { color: var(--cn-negative); }
+article, footer { padding: 20px 0; border-top: 1px solid var(--cn-hairline-soft); }
+.meta, footer { font-size: 13px; color: var(--cn-ink-muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cn-accent); }
+time { margin-left: auto; font-variant-numeric: tabular-nums; }
+h2 { font-size: 17px; margin: 8px 0 0; font-weight: 500; }
+.unread h2 { font-weight: 650; }
+.body { white-space: pre-wrap; }
+.actions { margin-top: 12px; font-size: 14px; }
+.actions .btn { height: 34px; }
+footer { text-align: center; }
+@media (max-width: 540px) { .notif-kind { width: 100%; } }
 </style>

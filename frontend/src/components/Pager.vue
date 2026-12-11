@@ -1,10 +1,6 @@
 <script setup lang="ts">
-/**
- * 分页条。
- *
- * 翻页是「换一页条件」而不是「同一份结果往下滚」：服务端按查询版本拒绝跨快照分页，因此
- * 翻页时沿用同一组条件与版本号；版本一旦过期，父组件会收到 QUERY_VERSION_CHANGED 并回到首页。
- */
+import { computed } from 'vue'
+
 const props = defineProps<{
   page: number
   size: number
@@ -12,30 +8,41 @@ const props = defineProps<{
   maxOffset?: number
   disabled?: boolean
 }>()
-
 const emit = defineEmits<{ (e: 'change', page: number): void }>()
 
-function go(target: number) {
-  if (target < 1 || props.disabled) return
-  const offset = (target - 1) * props.size
-  if (props.maxOffset && offset > props.maxOffset) return
-  emit('change', target)
+// maxOffset 是允许请求的最大起始偏移量，0 表示只可查看第一页。
+const atLimit = computed(() => props.maxOffset != null && props.page * props.size > props.maxOffset)
+const hasNext = computed(() => props.size > 0 && props.page * props.size < props.total && !atLimit.value)
+
+function go(direction: -1 | 1) {
+  if (props.disabled || (direction < 0 ? props.page <= 1 : !hasNext.value)) return
+  emit('change', props.page + direction)
 }
 </script>
 
 <template>
-  <div class="pager">
-    <button class="btn small" :disabled="page <= 1 || disabled" @click="go(page - 1)">上一页</button>
-    <span class="page-info">
-      第 {{ page }} 页 · 每页 {{ size }} 条 · 共 {{ total }} 条
-    </span>
-    <button
-      class="btn small"
-      :disabled="disabled || page * size >= total || (!!maxOffset && page * size > maxOffset)"
-      @click="go(page + 1)"
-    >
-      下一页
+  <nav class="pager" aria-label="分页">
+    <button class="btn small" type="button" :disabled="page <= 1 || disabled" @click="go(-1)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5" /></svg>
+      上一页
     </button>
-    <span v-if="maxOffset" class="tiny faint">深翻页上限 {{ maxOffset }} 条</span>
-  </div>
+    <span class="page-info" aria-live="polite">第 {{ page }} 页 · 每页 {{ size }} 条 · 共 {{ total }} 条</span>
+    <button class="btn small" type="button" :disabled="disabled || !hasNext" @click="go(1)">
+      下一页
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg>
+    </button>
+    <small v-if="atLimit && page * size < total">已到翻页上限，请缩小检索范围。</small>
+  </nav>
 </template>
+
+<style scoped>
+.pager { padding: 16px 8px; gap: 12px; background: transparent; border-top: 1px solid var(--cn-hairline-soft); }
+.pager .btn { height: 36px; border: 1px solid var(--cn-hairline); border-radius: 8px; padding: 0 12px; gap: 4px; }
+.pager svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.pager .page-info, small { color: var(--cn-ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pager small { flex-basis: 100%; text-align: center; }
+@media (max-width: 540px) {
+  .pager .page-info { order: -1; flex-basis: 100%; text-align: center; }
+  .pager .btn { height: 42px; }
+}
+</style>

@@ -1,495 +1,511 @@
 <script setup lang="ts">
-/**
- * 我的门户：认领申请、档案修订申请与已生效的门户授权。
- *
- * 三条业务红线在这一页上最容易被绕过，所以每条都在界面上显式写出来：
- *
- *  1. 提交修订申请不等于信息已被改写——申请要经审核才生效，页面把「申请值」与「当前值」并列展示，
- *     不把用户填的值直接当成新事实显示。
- *  2. 审核状态只以服务端返回为准：本地提交成功后只重新拉取列表，不乐观更新状态。
- *  3. 证据材料只在服务端鉴权后可读，页面只展示元信息与受保护下载入口，不提供任何直链。
- *
- * 认领从学者档案发起（`/portal?scholarId=…`），内部标识仍可作为辅助信息填写，但不是普通用户的
- * 唯一入口：要求用户自己去找一串内部 ID 才能认领自己的门户，等于把「这个门户是谁的」交给复制粘贴。
- */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { accountApi, publicApi } from '@/api'
-import type { ClaimRequest } from '@/api/types'
-import { describeError, useAsync } from '@/composables/useAsync'
+import { accountApi, publicApi, queryApi } from '@/api'
+import { serviceUrl } from '@/api/http'
+import type { ClaimRequest, ScholarPage } from '@/api/types'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import NatureBadge from '@/components/NatureBadge.vue'
+import Pager from '@/components/Pager.vue'
+import { describeError, useAsync } from '@/composables/useAsync'
+import { useScopeStore } from '@/stores/scope'
 
-/** 后端 PortalChangeRequest.Field 的取值；这里硬编码字面量而不从接口拉取，
- *  原因是接口列表只返回中文说明，字段名本身是契约的一部分，写死能让不一致在类型检查时暴露。 */
-const FIELD_OPTIONS: { value: string; label: string; requiresReview: boolean }[] = [
-  { value: 'RESEARCH_SUMMARY', label: '研究简介', requiresReview: false },
-  { value: 'ORGANIZATION_NAME', label: '所属机构', requiresReview: true },
-  { value: 'DISPLAY_ORDER', label: '署名顺序', requiresReview: false },
-  { value: 'TOPIC_SET', label: '领域标注', requiresReview: false },
+const fields = [
+  { value: 'RESEARCH_SUMMARY', label: '研究简介' },
+  { value: 'ORGANIZATION_NAME', label: '所属机构' },
+  { value: 'DISPLAY_ORDER', label: '成果排序' },
+  { value: 'TOPIC_SET', label: '研究领域' },
 ]
+const statusLabels: Record<string, string> = {
+  PENDING_REVIEW: '待审核', NEED_MORE_EVIDENCE: '待补证', APPROVED: '已通过',
+  REJECTED: '已驳回', DISPUTED: '有争议',
+}
+function statusClass(status: unknown) {
+  if (status === 'APPROVED') return 'cn-badge--ok'
+  if (status === 'REJECTED' || status === 'DISPUTED') return 'cn-badge--danger'
+  return 'cn-badge--warn'
+}
+
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+function formatDate(raw: unknown) {
+  const date = new Date(String(raw ?? ''))
+  return Number.isNaN(date.getTime()) ? '时间未知' : dateFormat.format(date)
+}
 
 const route = useRoute()
-
-const portals = useAsync<Record<string, unknown>[]>(() => accountApi.myPortals(), [])
-const claims = useAsync<ClaimRequest[]>(() => accountApi.myClaims(), [])
-const changes = useAsync<Record<string, unknown>[]>(() => accountApi.myChanges(), [])
-
-/** 从学者检索页带过来的目标学者：只认学者标识，姓名与机构从公开档案读，读不到就说读不到。 */
-const broughtScholarId = typeof route.query.scholarId === 'string' ? route.query.scholarId : ''
-const broughtScholar = ref<Record<string, unknown> | null>(null)
-const broughtScholarError = ref('')
-
-const claimForm = ref({ scholarId: broughtScholarId, statement: '' })
-const changeForm = ref({ scholarId: '', fieldName: 'RESEARCH_SUMMARY', proposedValue: '' })
+const scope = useScopeStore()
+const portals = useAsync(accountApi.myPortals, [])
+const claims = useAsync(accountApi.myClaims, [])
+const changes = useAsync(accountApi.myChanges, [])
+const ownedIds = computed(() => (portals.data.value ?? []).map(row => String(row.scholarId)))
+const refreshing = computed(() => portals.loading.value || claims.loading.value || changes.loading.value)
 const busy = ref('')
-const actionError = ref('')
-const actionCode = ref('')
-const actionNote = ref('')
+const locked = computed(() => !!busy.value || refreshing.value)
 
-/** 认领材料按申请分组展示，避免用户在多个申请之间传错文件。 */
-const uploadTarget = ref('')
-const uploadFile = ref<File | null>(null)
-
-/** 当前展开的申请：材料清单与补证／重提都在这一行内完成，不跳到另一个页面。 */
-const expandedClaim = ref('')
+const keyword = ref('')
+const results = ref<ScholarPage | null>(null)
+const searching = ref(false)
+const searchError = ref('')
+const scholarId = ref('')
+const scholar = ref<Record<string, unknown> | null>(null)
+const lookingUp = ref(false)
+const lookupError = ref('')
+const statement = ref('')
+const claimMessage = ref('')
+const claimError = ref('')
+const expanded = ref('')
 const resubmitStatement = ref('')
+const evidence = ref<File | null>(null)
+const fileVersion = ref(0)
+const detailError = ref('')
+const detailMessage = ref('')
+const change = ref({ scholarId: '', fieldName: fields[0].value, proposedValue: '' })
+const changeMessage = ref('')
+const changeError = ref('')
 
-function loadAll() {
-  return Promise.all([portals.run(), claims.run(), changes.run()])
+// 搜索结果与选中的档案分开管理。同名者切换或慢请求返回时，不能把上一位的姓名、说明带到新申请。
+let searchSequence = 0
+let lookupSequence = 0
+function resetSearch() {
+  searchSequence++
+  searching.value = false
+  results.value = null
+  searchError.value = ''
 }
+watch([keyword, () => scope.nature], resetSearch)
 
-function resetActionState() {
-  actionError.value = ''
-  actionCode.value = ''
-  actionNote.value = ''
-}
-
-async function loadBroughtScholar() {
-  if (!broughtScholarId) return
-  try {
-    broughtScholar.value = await publicApi.scholar(broughtScholarId)
-  } catch {
-    // 读不到不等于不能申请：可能是尚未公开或标识有误。如实说明，不编造姓名与机构。
-    broughtScholarError.value =
-      '未能读取该学者档案（可能标识有误，或该档案当前不可公开）。仍可提交申请，审核会按标识核对。'
-  }
-}
-
-function toggleExpand(row: ClaimRequest) {
-  if (expandedClaim.value === row.id) {
-    expandedClaim.value = ''
+async function search(page = 1) {
+  const q = keyword.value.trim()
+  if (!q) {
+    searchError.value = '请输入学者姓名。'
     return
   }
-  expandedClaim.value = row.id
-  uploadTarget.value = row.id
-  resubmitStatement.value = row.statement ?? ''
-}
-
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '大小未知'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
-}
-
-async function submitResubmit(claimId: string) {
-  resetActionState()
-  if (!resubmitStatement.value.trim()) {
-    actionError.value = '重新提交时必须填写说明（至少要说明补充了什么）。'
-    return
-  }
-  busy.value = 'resubmit'
+  const sequence = ++searchSequence
+  searchError.value = ''
+  searching.value = true
+  results.value = null
   try {
-    await accountApi.resubmitClaim(claimId, resubmitStatement.value.trim())
-    actionNote.value =
-      '已重新提交，申请回到待审核状态。是否通过由审核决定，本页不预判结果。'
-    await claims.run()
+    const data = await queryApi.searchScholars({ q, dataNature: scope.nature, page, size: 5 })
+    if (sequence !== searchSequence) return
+    results.value = data
+    scope.observe(data)
   } catch (cause) {
-    const described = describeError(cause)
-    actionError.value = described.message
-    actionCode.value = described.code
+    if (sequence === searchSequence) searchError.value = describeError(cause).message
   } finally {
-    busy.value = ''
+    if (sequence === searchSequence) searching.value = false
   }
+}
+
+function selectScholar(id: string) {
+  resetSearch()
+  scholarId.value = id
+  if (id) void lookupScholar()
+}
+watch(scholarId, () => {
+  statement.value = ''
+  scholar.value = null
+  lookupError.value = claimError.value = claimMessage.value = ''
+  lookupSequence++
+  lookingUp.value = false
+}, { flush: 'sync' })
+watch(() => route.query.scholarId, id => selectScholar(typeof id === 'string' ? id.trim() : ''), { immediate: true })
+
+async function lookupScholar() {
+  const id = scholarId.value.trim()
+  if (!id) return
+  const sequence = ++lookupSequence
+  lookingUp.value = true
+  lookupError.value = ''
+  try {
+    const data = await publicApi.scholar(encodeURIComponent(id))
+    if (sequence === lookupSequence) scholar.value = data
+  } catch (cause) {
+    if (sequence === lookupSequence) lookupError.value = describeError(cause).message
+  } finally {
+    if (sequence === lookupSequence) lookingUp.value = false
+  }
+}
+
+function expand(row?: ClaimRequest) {
+  expanded.value = row?.id ?? ''
+  resubmitStatement.value = row?.statement ?? ''
+  // 证明只能随当前选中的申请提交。切换申请时连同文件和提示一起清空。
+  evidence.value = null
+  detailError.value = detailMessage.value = ''
+}
+
+async function loadPortals() {
+  await portals.run()
+  if (!ownedIds.value.includes(change.value.scholarId)) {
+    change.value.scholarId = ownedIds.value[0] ?? ''
+    change.value.proposedValue = ''
+  }
+}
+
+async function loadAll() {
+  if (locked.value) return
+  expand()
+  await Promise.all([loadPortals(), claims.run(), changes.run()])
+}
+onMounted(loadAll)
+
+function errorText(cause: unknown) {
+  const { message, code } = describeError(cause)
+  return code ? message + '（' + code + '）' : message
 }
 
 async function submitClaim() {
-  resetActionState()
-  if (!claimForm.value.scholarId || !claimForm.value.statement) {
-    actionError.value = '学者标识与说明都不能为空。'
+  if (locked.value || lookingUp.value) return
+  claimMessage.value = claimError.value = ''
+  const id = scholarId.value.trim()
+  const text = statement.value.trim()
+  if (!id || !text) {
+    claimError.value = '请选择学者档案并填写申请说明。'
     return
   }
   busy.value = 'claim'
   try {
-    await accountApi.submitClaim({
-      scholarId: claimForm.value.scholarId.trim(),
-      statement: claimForm.value.statement.trim(),
-    })
-    actionNote.value = '认领申请已提交，状态为待审核。审核结果以服务端为准，本页不预判。'
-    claimForm.value.statement = ''
-    await Promise.all([claims.run(), portals.run()])
+    const result = await accountApi.submitClaim({ scholarId: id, statement: text })
+    const existing = claims.data.value?.some(row => row.id === result.id) || result.statement !== text
+    claimMessage.value = existing ? '已有申请正在处理，请在认领进度中补充材料。' : '认领申请已提交，可在认领进度中上传证明。'
+    if (!existing) statement.value = ''
+    await claims.run({ silent: true })
+    expand(claims.data.value?.find(row => row.id === result.id))
   } catch (cause) {
-    const described = describeError(cause)
-    actionError.value = described.message
-    actionCode.value = described.code
+    claimError.value = errorText(cause)
   } finally {
     busy.value = ''
   }
 }
 
-async function submitEvidence() {
-  resetActionState()
-  if (!uploadTarget.value || !uploadFile.value) {
-    actionError.value = '请选择要上传的材料文件。'
-    return
+function clearFile() {
+  evidence.value = null
+  fileVersion.value++
+}
+
+function chooseEvidence(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  detailError.value = detailMessage.value = ''
+  evidence.value = null
+  if (!file) return
+  // 与 core 的 ClaimEvidence.MAX_SIZE_BYTES 和 EvidenceStorage 一致，服务端还会验证文件头。
+  if (!file.size) detailError.value = '文件内容为空，请重新选择。'
+  else if (file.size > 10 * 1024 * 1024) detailError.value = '单文件不能超过 10 MiB，请拆分后再上传。'
+  else if (!['application/pdf', 'image/png', 'image/jpeg'].includes(file.type)) {
+    detailError.value = '请上传 PDF、PNG 或 JPEG 文件。'
   }
-  busy.value = 'evidence'
+  if (detailError.value) input.value = ''
+  else evidence.value = file
+}
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB'
+  return (bytes / 1024 / 1024).toFixed(1) + ' MiB'
+}
+
+async function updateClaim(row: ClaimRequest, action: 'upload' | 'resubmit') {
+  if (locked.value || expanded.value !== row.id) return
+  detailError.value = detailMessage.value = ''
+  busy.value = action
   try {
-    const result = await accountApi.uploadEvidence(uploadTarget.value, uploadFile.value)
-    actionNote.value = `材料已上传（${String(result.sizeBytes ?? '?')} 字节，指纹 ${
-      String(result.contentHash ?? '').slice(0, 16)
-    }…）。响应不含文件路径，仅审核者可经鉴权下载。`
-    uploadFile.value = null
-    await claims.run()
+    if (action === 'upload') {
+      if (!row.canAttachEvidence || !evidence.value) return
+      await accountApi.uploadEvidence(row.id, evidence.value)
+      clearFile()
+      detailMessage.value = row.canResubmit ? '证明已上传，请补充说明并重新提交。' : '证明已上传。'
+    } else {
+      if (!row.canResubmit) return
+      if (evidence.value) {
+        detailError.value = '还有文件未上传，请先上传或清除所选文件。'
+        return
+      }
+      if (!resubmitStatement.value.trim()) {
+        detailError.value = '请填写补证说明。'
+        return
+      }
+      await accountApi.resubmitClaim(row.id, resubmitStatement.value.trim())
+      detailMessage.value = '已重新提交，等待审核。'
+    }
+    await claims.run({ silent: true })
   } catch (cause) {
-    const described = describeError(cause)
-    actionError.value = described.message
-    actionCode.value = described.code
+    detailError.value = errorText(cause)
   } finally {
     busy.value = ''
   }
+}
+
+function resetChange() {
+  change.value.proposedValue = ''
+  changeError.value = changeMessage.value = ''
 }
 
 async function submitChange() {
-  resetActionState()
-  if (!changeForm.value.scholarId || !changeForm.value.proposedValue) {
-    actionError.value = '学者标识与申请值都不能为空。'
+  if (locked.value) return
+  changeError.value = changeMessage.value = ''
+  const proposedValue = change.value.proposedValue.trim()
+  if (!ownedIds.value.includes(change.value.scholarId) || !proposedValue) {
+    changeError.value = '请选择已授权的门户并填写申请值。'
     return
   }
   busy.value = 'change'
   try {
-    await accountApi.submitChange({
-      scholarId: changeForm.value.scholarId.trim(),
-      fieldName: changeForm.value.fieldName,
-      proposedValue: changeForm.value.proposedValue.trim(),
-    })
-    actionNote.value = '修订申请已提交。注意：这只是申请，字段的当前值不会立即改变。'
-    changeForm.value.proposedValue = ''
-    await changes.run()
+    const result = await accountApi.submitChange({ ...change.value, proposedValue })
+    if (result.proposedValue !== proposedValue) {
+      changeError.value = '该字段已有待审申请，本次填写的内容未替换原申请。'
+    } else {
+      changeMessage.value = result.status === 'APPROVED' ? '修订已生效。' : '修订申请已提交，请等待审核。'
+      change.value.proposedValue = ''
+    }
+    await changes.run({ silent: true })
   } catch (cause) {
-    const described = describeError(cause)
-    actionError.value = described.message
-    actionCode.value = described.code
+    changeError.value = errorText(cause)
   } finally {
     busy.value = ''
   }
 }
-
-function statusBadge(status: unknown) {
-  const value = String(status ?? '')
-  if (value === 'PENDING_REVIEW' || value === 'PENDING') return 'badge warn'
-  if (value === 'APPROVED' || value === 'ACCEPTED') return 'badge ok'
-  if (value === 'REJECTED' || value === 'DECLINED') return 'badge danger'
-  return 'badge neutral'
-}
-
-onMounted(() => {
-  loadAll()
-  loadBroughtScholar()
-})
 </script>
 
 <template>
-  <div>
-    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap">
-      <h1>我的门户</h1>
-      <button class="btn small" @click="loadAll">刷新</button>
-    </div>
-
-    <div v-if="actionError" class="notice danger">
-      <div>{{ actionError }}</div>
-      <div v-if="actionCode" class="tiny mono" style="margin-top: 6px">错误码 {{ actionCode }}</div>
-    </div>
-    <div v-if="actionNote" class="notice info">{{ actionNote }}</div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h2>已生效的门户授权</h2>
-        <span class="tiny faint">只有审核通过的认领才会出现在这里</span>
+  <div class="portal">
+    <header class="spread">
+      <div>
+        <h1>我的门户</h1>
+        <p>认领学者档案，管理公开资料与成果署名。</p>
       </div>
-      <div class="panel-body tight">
-        <AsyncBlock
-          :loading="portals.loading.value"
-          :error="portals.error.value"
-          :error-code="portals.errorCode.value"
-          :empty="(portals.data.value ?? []).length === 0"
-          empty-text="当前账号还没有生效的学者门户。认领申请通过审核后会在这里出现。"
-        >
-          <table class="data">
-            <thead>
-              <tr>
-                <th>学者</th>
-                <th>授权时间</th>
-                <th>来源认领</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in portals.data.value ?? []" :key="String(row.authorityId)">
-                <td>
-                  <RouterLink :to="`/scholars/${String(row.scholarId)}`">
-                    {{ String(row.scholarId) }}
-                  </RouterLink>
-                </td>
-                <td class="mono tiny">{{ String(row.grantedAt ?? '') }}</td>
-                <td class="mono tiny">{{ String(row.claimRequestId ?? '—') }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </AsyncBlock>
-      </div>
-    </div>
+      <button class="cn-btn-outline" :disabled="locked" @click="loadAll">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 5v6h-6M4 19v-6h6M4 9a8.5 8.5 0 0 1 15-3l1 5M4 13l1 5a8.5 8.5 0 0 0 15-3" />
+        </svg>
+        刷新
+      </button>
+    </header>
 
-    <div class="panel">
-      <div class="panel-head">
-        <h2>认领申请</h2>
-        <span class="tiny faint">同名不代表同一人，审核会逐个核对</span>
-      </div>
-      <div class="panel-body">
-        <div class="grid cols-2">
-          <form @submit.prevent="submitClaim">
-            <h3>提交新认领</h3>
+    <section v-if="portals.loading.value || portals.error.value || ownedIds.length" class="cn-panel">
+      <h2>已授权的门户</h2>
+      <AsyncBlock :loading="portals.loading.value" :error="portals.error.value" :error-code="portals.errorCode.value" @retry="loadPortals">
+        <article v-for="row in portals.data.value" :key="String(row.authorityId)" class="spread entry">
+          <div>
+            <RouterLink :to="{ name: 'scholar', params: { id: String(row.scholarId) } }" class="mono">{{ row.scholarId }}</RouterLink>
+            <p>{{ formatDate(row.grantedAt) }} 获得授权 · 认领编号 {{ row.claimRequestId || '未提供' }}</p>
+          </div>
+          <div class="actions">
+            <RouterLink class="cn-btn-outline" :to="{ name: 'scholar', params: { id: String(row.scholarId) }, hash: '#profile-editor' }">维护档案</RouterLink>
+            <RouterLink class="cn-btn-outline" :to="{ name: 'portal-contributions', query: { scholarId: String(row.scholarId) } }">核对署名</RouterLink>
+          </div>
+        </article>
+      </AsyncBlock>
+    </section>
 
-            <div v-if="broughtScholarId" class="notice info tiny" style="margin-bottom: 12px">
+    <div class="claim-layout">
+      <section class="cn-panel" aria-labelledby="claim-title">
+        <h2 id="claim-title">认领学者档案</h2>
+        <p>请核对姓名、机构和公开成果，避免选错同名学者。</p>
+        <form id="claim-search-form" @submit.prevent="search()">
+          <label for="claim-search"><span class="step">1</span>查找本人档案</label>
+          <div class="search-bar">
+            <input id="claim-search" v-model="keyword" type="search" placeholder="输入学者姓名" :disabled="!!busy" />
+            <button type="submit" class="cn-btn-primary" :disabled="!!busy || searching">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" />
+              </svg>
+              {{ searching ? '检索中…' : '检索' }}
+            </button>
+          </div>
+        </form>
+        <div v-if="searching || searchError || results" id="claim-results">
+          <AsyncBlock :loading="searching" :error="searchError" :empty="!results?.items.length"
+            empty-text="没有找到匹配的学者，请核对姓名或使用档案标识。" @retry="search()">
+            <article v-for="hit in results?.items" :key="hit.scholarId" class="spread entry" :data-scholar-id="hit.scholarId">
               <div>
-                本次申请的目标学者：
-                <strong v-if="broughtScholar">{{ String(broughtScholar.displayName ?? '') }}</strong>
-                <span v-if="broughtScholar?.organizationName" class="faint">
-                  （{{ String(broughtScholar.organizationName) }}）
-                </span>
-                <span v-else-if="!broughtScholar" class="faint">正在读取档案…</span>
+                <RouterLink :to="{ name: 'scholar', params: { id: hit.scholarId } }">{{ hit.scholarName }}</RouterLink>
+                <p>公开成果 {{ hit.qualifiedAchievementCount }} 条<template v-if="hit.firstYear"> · 最早发表于 {{ hit.firstYear }} 年</template></p>
               </div>
-              <div class="mono faint" style="margin-top: 4px">{{ broughtScholarId }}</div>
-              <div v-if="broughtScholarError" class="tiny" style="margin-top: 6px">
-                {{ broughtScholarError }}
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="claim-scholar">学者标识</label>
-              <input id="claim-scholar" v-model="claimForm.scholarId" type="text" placeholder="scholarId" />
-              <span class="tiny faint">
-                通常不需要手动填写：在
-                <RouterLink to="/search?scope=scholars">学者检索</RouterLink>
-                里找到本人档案，点「申请管理该门户」即可带入。标识只作为辅助信息。
-              </span>
-            </div>
-            <div class="field">
-              <label for="claim-statement">申请说明</label>
-              <textarea
-                id="claim-statement"
-                v-model="claimForm.statement"
-                placeholder="说明你与该学者的关系，例如任职机构、邮箱所属域名、个人主页等可核验信息。"
-              ></textarea>
-            </div>
-            <button class="btn primary" type="submit" :disabled="busy === 'claim'">
-              {{ busy === 'claim' ? '正在提交…' : '提交认领' }}
-            </button>
-          </form>
-
-          <div class="notice" style="align-self: start">
-            <h3 style="margin-top: 0">上传证明材料</h3>
-            <p class="small dim" style="margin-bottom: 0">
-              材料按申请上传：在下方「认领申请」表里展开要补证的那一份，就能看到它已有的材料并追加新文件。
-              只接受 PDF / PNG / JPEG，单文件不超过 10 MiB。材料经核心服务鉴权后代理下载，
-              不通过静态文件目录暴露；申请人本人与授权审核者可读，其他人拿不到材料，也拿不到材料的标识。
-            </p>
-          </div>
-        </div>
-
-        <div class="scroll-x" style="margin-top: 16px">
-          <AsyncBlock
-            :loading="claims.loading.value"
-            :error="claims.error.value"
-            :error-code="claims.errorCode.value"
-            :empty="(claims.data.value ?? []).length === 0"
-            empty-text="还没有提交过认领申请。"
-          >
-            <table class="data">
-              <thead>
-                <tr>
-                  <th>申请</th>
-                  <th>学者</th>
-                  <th>状态</th>
-                  <th>提交时间</th>
-                  <th>材料</th>
-                  <th>审核意见</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <template v-for="row in claims.data.value ?? []" :key="String(row.id)">
-                  <tr>
-                    <td class="mono tiny">{{ String(row.id) }}</td>
-                    <td class="mono tiny">{{ String(row.scholarId) }}</td>
-                    <td><span :class="statusBadge(row.status)">{{ String(row.status ?? '未知') }}</span></td>
-                    <td class="mono tiny">{{ String(row.submittedAt ?? '') }}</td>
-                    <td class="tiny">
-                      {{ (row.evidence ?? []).length }} 份
-                      <span v-if="(row.evidence ?? []).length === 0" class="faint">（未上传）</span>
-                    </td>
-                    <td class="tiny">{{ String(row.decisionReason ?? '—') }}</td>
-                    <td>
-                      <button class="btn small" @click="toggleExpand(row)">
-                        {{ expandedClaim === row.id ? '收起' : '材料与补证' }}
-                      </button>
-                    </td>
-                  </tr>
-                  <tr v-if="expandedClaim === row.id">
-                    <td colspan="7">
-                      <div class="tiny dim" style="margin-bottom: 8px">
-                        材料本体不随列表返回，只经核心服务鉴权代理下载；申请人本人与授权审核者可读。
-                      </div>
-
-                      <div v-if="(row.evidence ?? []).length === 0" class="tiny faint">
-                        这份申请还没有材料。可在下方选择文件上传。
-                      </div>
-                      <div v-else class="tiny" style="margin-bottom: 10px">
-                        <div
-                          v-for="item in row.evidence ?? []"
-                          :key="item.id"
-                          style="margin-bottom: 4px"
-                        >
-                          <a :href="`/core${item.downloadUrl}`">下载</a>
-                          · {{ item.contentType }} · {{ formatSize(item.sizeBytes) }}
-                          · <span class="mono faint">{{ item.createdAt }}</span>
-                          · 指纹 <span class="mono faint">{{ item.contentHash.slice(0, 16) }}…</span>
-                        </div>
-                      </div>
-
-                      <div v-if="row.canAttachEvidence" class="field" style="max-width: 420px">
-                        <label :for="`evidence-${row.id}`">追加材料（PDF / PNG / JPEG，≤ 10 MiB）</label>
-                        <input
-                          :id="`evidence-${row.id}`"
-                          type="file"
-                          accept="application/pdf,image/png,image/jpeg"
-                          @change="
-                            (e) => {
-                              uploadTarget = String(row.id)
-                              uploadFile = (e.target as HTMLInputElement).files?.[0] ?? null
-                            }
-                          "
-                        />
-                        <button
-                          class="btn small"
-                          style="margin-top: 8px"
-                          :disabled="busy === 'evidence'"
-                          @click="submitEvidence"
-                        >
-                          {{ busy === 'evidence' ? '正在上传…' : '上传到这份申请' }}
-                        </button>
-                      </div>
-
-                      <div v-if="row.canResubmit" style="margin-top: 12px; max-width: 620px">
-                        <div class="field">
-                          <label :for="`resubmit-${row.id}`">补证说明（重新提交时写入）</label>
-                          <textarea
-                            :id="`resubmit-${row.id}`"
-                            v-model="resubmitStatement"
-                            placeholder="说明补充了什么材料、对应审核意见中的哪一条。"
-                          ></textarea>
-                        </div>
-                        <button
-                          class="btn primary small"
-                          :disabled="busy === 'resubmit'"
-                          @click="submitResubmit(String(row.id))"
-                        >
-                          {{ busy === 'resubmit' ? '正在重新提交…' : '重新提交这份申请' }}
-                        </button>
-                      </div>
-
-                      <div v-else class="tiny faint" style="margin-top: 10px">
-                        该申请已不在补证阶段，不能追加材料或重新提交。要补充新的身份证明，请重新发起一次认领申请。
-                      </div>
-                    </td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
+              <button class="cn-btn-outline" :disabled="!!busy" @click="selectScholar(hit.scholarId)">选择档案</button>
+            </article>
+            <Pager v-if="results && results.total > results.size" :page="results.page" :size="results.size"
+              :total="results.total" :disabled="!!busy" @change="search" />
           </AsyncBlock>
         </div>
-      </div>
-    </div>
 
-    <div class="panel">
-      <div class="panel-head">
-        <h2>档案修订申请</h2>
-        <span class="tiny faint">申请值不会立即生效</span>
-      </div>
-      <div class="panel-body">
-        <div class="grid cols-2">
-          <form @submit.prevent="submitChange">
-            <h3>提交修订申请</h3>
-            <div class="field">
-              <label for="change-scholar">学者标识</label>
-              <input id="change-scholar" v-model="changeForm.scholarId" type="text" placeholder="scholarId" />
+        <form id="claim-form" @submit.prevent="submitClaim">
+          <details :open="!!scholarId" class="manual">
+            <summary>{{ scholarId ? '已选档案标识' : '已有学者标识？手动填写' }}</summary>
+            <div class="search-bar">
+              <input id="claim-scholar" v-model="scholarId" type="text" aria-label="学者标识" placeholder="填写学者标识" :disabled="!!busy" />
+              <button type="button" class="cn-btn-outline" :disabled="!!busy || lookingUp || !scholarId.trim()" @click="lookupScholar">核对档案</button>
             </div>
-            <div class="field">
-              <label for="change-field">字段</label>
-              <select id="change-field" v-model="changeForm.fieldName">
-                <option v-for="option in FIELD_OPTIONS" :key="option.value" :value="option.value">
-                  {{ option.label }}{{ option.requiresReview ? '（需审核）' : '（仍需记录留痕）' }}
-                </option>
-              </select>
+          </details>
+          <p v-if="lookingUp" role="status">正在核对档案…</p>
+          <p v-else-if="lookupError" class="error" role="alert">档案读取失败，请核对标识后再提交。{{ lookupError }}</p>
+          <div v-else-if="scholar" class="selected">
+            <div class="actions">
+              <RouterLink :to="{ name: 'scholar', params: { id: String(scholar.id) } }"><strong>{{ scholar.displayName }}</strong></RouterLink>
+              <NatureBadge v-if="scholar.dataNature" :nature="String(scholar.dataNature)" />
             </div>
-            <div class="field">
-              <label for="change-value">申请值</label>
-              <textarea id="change-value" v-model="changeForm.proposedValue"></textarea>
-            </div>
-            <button class="btn primary" type="submit" :disabled="busy === 'change'">
-              {{ busy === 'change' ? '正在提交…' : '提交修订申请' }}
-            </button>
-          </form>
-
-          <div class="notice warn" style="align-self: start">
-            <strong>来源原值不可被人工修订覆盖。</strong>
-            无论申请是否通过，来源采集到的原始值都会保留在溯源记录中。门户修订只影响平台的展示口径，
-            并且每一次变更都会写入治理台账，可以随时查回「谁在什么时候把哪个字段从什么改成了什么」。
+            <p>{{ scholar.organizationName || '档案未提供机构' }}</p>
+            <p v-if="scholar.claimNote">{{ scholar.claimNote }}</p>
+            <button v-if="scholar.redirectedFrom" type="button" class="cn-btn-outline" :disabled="!!busy"
+              @click="selectScholar(String(scholar.id))">档案已合并，改用新档案</button>
           </div>
-        </div>
+          <label for="claim-statement"><span class="step">2</span>申请说明</label>
+          <textarea id="claim-statement" v-model="statement" rows="4" maxlength="2000" :disabled="!!busy"
+            placeholder="填写可核验的任职机构、个人主页或研究经历。请勿在此填写证件号码。" />
+          <div class="spread">
+            <small>{{ statement.length }} / 2000</small>
+            <button type="submit" class="cn-btn-primary" :disabled="locked || lookingUp || !!scholar?.redirectedFrom">
+              {{ busy === 'claim' ? '提交中…' : '提交认领' }}
+            </button>
+          </div>
+          <p v-if="claimError" class="error" role="alert">{{ claimError }}</p>
+          <p v-if="claimMessage" class="success" role="status">{{ claimMessage }}</p>
+        </form>
+      </section>
 
-        <div class="scroll-x" style="margin-top: 16px">
-          <AsyncBlock
-            :loading="changes.loading.value"
-            :error="changes.error.value"
-            :error-code="changes.errorCode.value"
-            :empty="(changes.data.value ?? []).length === 0"
-            empty-text="还没有提交过修订申请。"
-          >
-            <table class="data">
-              <thead>
-                <tr>
-                  <th>学者</th>
-                  <th>字段</th>
-                  <th>当前值</th>
-                  <th>申请值</th>
-                  <th>状态</th>
-                  <th>提交时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in changes.data.value ?? []" :key="String(row.id)">
-                  <td class="mono tiny">{{ String(row.scholarId) }}</td>
-                  <td class="tiny">{{ String(row.fieldName) }}</td>
-                  <td class="tiny">{{ String(row.currentValue ?? '—') }}</td>
-                  <td class="tiny"><strong>{{ String(row.proposedValue ?? '—') }}</strong></td>
-                  <td><span :class="statusBadge(row.status)">{{ String(row.status ?? '未知') }}</span></td>
-                  <td class="mono tiny">{{ String(row.submittedAt ?? '') }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </AsyncBlock>
-        </div>
-      </div>
+      <section class="cn-panel" aria-labelledby="progress-title">
+        <h2 id="progress-title">认领进度</h2>
+        <p>提交后，在对应申请中上传证明并查看审核意见。</p>
+        <AsyncBlock :loading="claims.loading.value" :error="claims.error.value" :error-code="claims.errorCode.value"
+          :empty="!claims.data.value?.length" empty-text="还没有认领申请。请先查找并核对本人档案。" @retry="claims.run()">
+          <article v-for="row in claims.data.value" :key="row.id" class="entry" :data-claim-id="row.id">
+            <div class="spread">
+              <RouterLink class="mono" :to="{ name: 'scholar', params: { id: row.scholarId } }">{{ row.scholarId }}</RouterLink>
+              <span class="cn-badge" :class="statusClass(row.status)">{{ statusLabels[row.status] || row.status }}</span>
+            </div>
+            <ol class="timeline">
+              <li>提交申请 <time :datetime="row.submittedAt">{{ formatDate(row.submittedAt) }}</time></li>
+              <li v-if="row.evidence?.length">已上传 {{ row.evidence.length }} 份证明</li>
+              <li>
+                {{ statusLabels[row.status] || row.status }}
+                <time v-if="row.decidedAt" :datetime="row.decidedAt">{{ formatDate(row.decidedAt) }}</time>
+                <p v-if="row.decisionReason">审核意见 · {{ row.decisionReason }}</p>
+              </li>
+            </ol>
+            <button class="cn-btn-outline" :aria-expanded="expanded === row.id" :aria-controls="'claim-detail-' + row.id"
+              :disabled="locked" @click="expand(expanded === row.id ? undefined : row)">
+              {{ expanded === row.id ? '收起' : row.canAttachEvidence ? '材料与补证' : '查看申请与材料' }}
+            </button>
+            <div v-if="expanded === row.id" :id="'claim-detail-' + row.id" class="details">
+              <p>申请编号 · {{ row.id }}</p>
+              <p v-if="row.statement" class="content">申请说明 · {{ row.statement }}</p>
+              <h3>证明材料</h3>
+              <p>材料仅供申请人和授权审核者查看。请遮盖与认领无关的个人信息。</p>
+              <ul v-if="row.evidence?.length" class="evidence-list">
+                <li v-for="(item, index) in row.evidence" :key="item.id">
+                  <a :href="serviceUrl('core', item.downloadUrl)" :title="'SHA-256 · ' + item.contentHash">下载证明 {{ index + 1 }}</a>
+                  <small>{{ item.contentType }} · {{ formatSize(item.sizeBytes) }} · {{ formatDate(item.createdAt) }}</small>
+                </li>
+              </ul>
+              <p v-else>尚未上传证明。</p>
+              <form v-if="row.canAttachEvidence" @submit.prevent="updateClaim(row, 'upload')">
+                <label :for="'evidence-' + row.id">上传证明</label>
+                <p :id="'formats-' + row.id">支持 PDF、PNG、JPEG，单文件上限为 10 MiB。20 MB 的材料请拆分后逐份上传。</p>
+                <input :id="'evidence-' + row.id" :key="fileVersion" type="file" accept="application/pdf,image/png,image/jpeg"
+                  :aria-describedby="'formats-' + row.id" :disabled="locked" @change="chooseEvidence" />
+                <div class="actions">
+                  <button type="submit" class="cn-btn-outline" :disabled="locked || !evidence">{{ busy === 'upload' ? '正在上传…' : '上传到这份申请' }}</button>
+                  <button v-if="evidence" class="cn-btn-outline" type="button" :disabled="locked" @click="clearFile">清除所选文件</button>
+                </div>
+              </form>
+              <form v-if="row.canResubmit" @submit.prevent="updateClaim(row, 'resubmit')">
+                <label :for="'resubmit-' + row.id">补证说明</label>
+                <textarea :id="'resubmit-' + row.id" v-model="resubmitStatement" rows="3" maxlength="2000" :disabled="locked"
+                  placeholder="说明补充的材料如何回应审核意见。" />
+                <button type="submit" class="cn-btn-primary" :disabled="locked">{{ busy === 'resubmit' ? '正在提交…' : '重新提交这份申请' }}</button>
+              </form>
+              <p v-if="detailError" class="error" role="alert">{{ detailError }}</p>
+              <p v-if="detailMessage" class="success" role="status">{{ detailMessage }}</p>
+            </div>
+          </article>
+        </AsyncBlock>
+      </section>
     </div>
+
+    <section v-if="ownedIds.length || changes.data.value?.length || changes.error.value || changes.loading.value" class="cn-panel">
+      <h2>档案修订申请</h2>
+      <p>机构变更需审核，其他字段提交后直接生效。平台保留来源原值和每次修订记录。</p>
+      <form v-if="ownedIds.length" class="change-form" @submit.prevent="submitChange">
+        <div>
+          <label for="change-scholar">已授权门户</label>
+          <select id="change-scholar" v-model="change.scholarId" :disabled="locked" @change="resetChange">
+            <option v-for="id in ownedIds" :key="id" :value="id">{{ id }}</option>
+          </select>
+          <label for="change-field">修订字段</label>
+          <select id="change-field" v-model="change.fieldName" :disabled="locked" @change="resetChange">
+            <option v-for="field in fields" :key="field.value" :value="field.value">{{ field.label }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="change-value">申请值</label>
+          <textarea id="change-value" v-model="change.proposedValue" rows="4" maxlength="2000" :disabled="locked" />
+          <div class="spread">
+            <small>{{ change.proposedValue.length }} / 2000</small>
+            <button class="cn-btn-primary" type="submit" :disabled="locked">{{ busy === 'change' ? '提交中…' : '提交修订申请' }}</button>
+          </div>
+          <p v-if="changeError" class="error" role="alert">{{ changeError }}</p>
+          <p v-if="changeMessage" class="success" role="status">{{ changeMessage }}</p>
+        </div>
+      </form>
+      <AsyncBlock :loading="changes.loading.value" :error="changes.error.value" :error-code="changes.errorCode.value"
+        :empty="!changes.data.value?.length" empty-text="还没有提交过修订申请。" @retry="changes.run()">
+        <article v-for="row in changes.data.value" :key="String(row.id)" class="entry">
+          <div class="spread">
+            <strong>{{ fields.find(field => field.value === row.fieldName)?.label || row.fieldName }}</strong>
+            <span class="cn-badge" :class="statusClass(row.status)">{{ statusLabels[String(row.status)] || row.status }}</span>
+          </div>
+          <p>{{ row.scholarId }} · {{ formatDate(row.submittedAt) }}</p>
+          <div class="comparison">
+            <div><small>申请时原值</small><div class="content">{{ row.currentValue || '未记录' }}</div></div>
+            <div><small>申请值</small><div class="content">{{ row.proposedValue }}</div></div>
+          </div>
+          <p v-if="row.decisionReason">{{ row.decisionReason }}</p>
+        </article>
+      </AsyncBlock>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.portal { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.portal h1 { margin: 0; font: 600 26px/1.35 'Newsreader', Georgia, 'Noto Serif SC', 'Microsoft YaHei UI', sans-serif; }
+.portal h2 { font-size: 18px; margin: 0 0 6px; }
+.portal h3 { margin: 16px 0 4px; }
+.portal p, .portal small, .timeline { margin: 4px 0 0; font-size: 13px; color: var(--cn-ink-muted); }
+.portal .cn-panel { padding: clamp(16px, 2.5vw, 24px); margin: 0; min-width: 0; }
+.claim-layout, .change-form, .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.change-form { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; }
+.comparison { margin-top: 12px; }
+.actions, .spread, .search-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.spread { justify-content: space-between; }
+.spread > *, .change-form > * { min-width: 0; }
+.search-bar { flex-wrap: nowrap; }
+.portal label { display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; font-size: 14px; font-weight: 600; }
+.step { display: inline-grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; background: var(--cn-accent-tint); color: var(--cn-accent); font-size: 12px; }
+.portal :is(input, select, textarea) { border-radius: 8px; min-width: 0; width: 100%; font-size: 14px; }
+.portal :is(input:not([type=file]), select) { height: 38px; }
+.portal :is(input:not([type=file]), select, textarea):not(:focus) { border-color: var(--cn-hairline); }
+.portal textarea { display: block; padding: 10px 12px; margin-bottom: 10px; }
+.portal input[type=file] { display: block; margin-block: 12px; font-size: 13px; }
+.portal input::file-selector-button { cursor: pointer; border: 1px solid var(--cn-hairline); border-radius: 6px; padding: 6px 10px; background: var(--cn-surface); color: var(--cn-ink); }
+.manual { margin: 12px 0; }
+.manual summary { width: fit-content; color: var(--cn-accent); cursor: pointer; font-size: 13px; }
+.manual .search-bar { margin-top: 8px; }
+.entry { margin-top: 16px; border-top: 1px solid var(--cn-hairline-soft); padding-top: 16px; }
+.selected, .details { background: var(--cn-surface-subtle); padding: 14px; border-radius: 10px; margin-top: 12px; }
+.content { white-space: pre-wrap; }
+.timeline { list-style: none; padding: 0; margin: 16px 6px; }
+.timeline li { position: relative; padding: 0 0 12px 18px; border-left: 1px solid var(--cn-hairline); }
+.timeline li:last-child { padding-bottom: 0; border-color: transparent; color: var(--cn-ink); }
+.timeline li::before { content: ''; position: absolute; top: 5px; left: -5px; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--cn-accent); background: var(--cn-surface); }
+.timeline li:last-child::before { background: var(--cn-accent); }
+.timeline time { display: inline-block; font-size: 12px; margin-left: 6px; font-variant-numeric: tabular-nums; }
+.evidence-list { list-style: none; padding: 0; margin: 10px 0; }
+.evidence-list small { display: block; margin: 0 0 8px; }
+.portal .error, .portal .success { margin-top: 12px; color: var(--cn-negative); }
+.portal .success { color: var(--cn-positive); }
+@media (max-width: 1000px) {
+  .claim-layout, .change-form, .comparison { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .change-form { gap: 0; }
+}
+</style>

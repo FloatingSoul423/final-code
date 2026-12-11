@@ -1,112 +1,97 @@
 <script setup lang="ts">
-/**
- * 我的收藏（学者）。
- *
- * 页面上要写清「收藏不是订阅」：这个功能最容易被误解成「关注后新成果会通知我」。
- * 平台当前不做这类通知——新成果入库是高频事件，沿关注关系扩散会一次发出几百条通知且无法撤回。
- * 与其让用户等一个永远不会来的提醒，不如提前说清楚。
- */
-import { onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
 import { accountApi, type FavoriteScholarView } from '@/api'
-import { describeError } from '@/composables/useAsync'
+import AsyncBlock from '@/components/AsyncBlock.vue'
+import { describeError, useAsync } from '@/composables/useAsync'
 
-const items = ref<FavoriteScholarView[]>([])
-const note = ref('')
-const loading = ref(false)
-const error = ref('')
+const { data, loading, error, errorCode, run } = useAsync(() => accountApi.myFavorites(100))
+const query = ref('')
 const busy = ref('')
+const feedback = ref('')
+const failed = ref(false)
+const rows = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return (data.value?.items ?? []).filter(row =>
+    [row.displayName, row.organizationName, row.scholarId].some(value => value?.toLowerCase().includes(keyword)))
+})
 
-async function load() {
-  loading.value = true
-  error.value = ''
+async function remove(row: FavoriteScholarView) {
+  if (busy.value || !data.value) return
+  busy.value = row.scholarId
+  feedback.value = ''
+  failed.value = false
   try {
-    const page = await accountApi.myFavorites(100)
-    items.value = page.items ?? []
-    note.value = page.note ?? ''
+    await accountApi.unfavorite(row.scholarId)
+    const items = data.value.items.filter(item => item.scholarId !== row.scholarId)
+    data.value = { ...data.value, items, count: items.length }
+    feedback.value = '已取消收藏「' + row.displayName + '」。'
   } catch (cause) {
-    error.value = describeError(cause).message
-  } finally {
-    loading.value = false
-  }
-}
-
-async function remove(scholarId: string) {
-  if (busy.value) return
-  busy.value = scholarId
-  error.value = ''
-  try {
-    await accountApi.unfavorite(scholarId)
-    items.value = items.value.filter((row) => row.scholarId !== scholarId)
-  } catch (cause) {
-    error.value = describeError(cause).message
+    failed.value = true
+    feedback.value = describeError(cause).message
   } finally {
     busy.value = ''
   }
 }
 
-function timeLabel(iso?: string): string {
-  if (!iso) return '—'
-  const at = new Date(iso)
-  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString()
+function timeLabel(iso: string) {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString()
 }
-
-onMounted(load)
+onMounted(() => run())
 </script>
 
 <template>
-  <div>
+  <section class="favorites">
     <h1>我的收藏</h1>
-    <p class="small faint" style="margin-top: 0">
-      收藏是个人列表，<strong>不会</strong>因为这位学者有新成果而给你发通知。
-      平台目前不做「关注更新提醒」：新成果入库是高频事件，一次可能上千条，
-      沿关注关系扩散会发出大量无法撤回的通知。
-    </p>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h2>收藏的学者（{{ items.length }}）</h2>
-        <span class="tiny faint">按收藏时间倒序，最多 100 位</span>
-      </div>
-      <div class="panel-body">
-        <div v-if="loading" class="loading"><span class="spinner"></span> 正在读取…</div>
-        <div v-else-if="error" class="notice danger">{{ error }}</div>
-        <div v-else-if="items.length === 0" class="empty">
-          还没有收藏任何学者。在学者档案页点「收藏」即可加入这里。
-        </div>
-        <table v-else class="data">
-          <thead>
-            <tr>
-              <th>学者</th>
-              <th>机构</th>
-              <th style="width: 160px">收藏时间</th>
-              <th style="width: 100px"></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in items" :key="row.scholarId">
-              <td>
-                <RouterLink :to="`/scholars/${encodeURIComponent(row.scholarId)}`">
-                  {{ row.displayName }}
-                </RouterLink>
-                <div class="tiny faint mono">{{ row.scholarId }}</div>
-              </td>
-              <td class="small">{{ row.organizationName || '—' }}</td>
-              <td class="small">{{ timeLabel(row.favoritedAt) }}</td>
-              <td>
-                <button
-                  class="btn small"
-                  :disabled="busy !== ''"
-                  @click="remove(row.scholarId)"
-                >
-                  取消收藏
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-if="note" class="tiny faint" style="margin: 10px 0 0">{{ note }}</p>
-      </div>
+    <p>收藏的学者仅自己可见。学者发布新成果时不会发送通知。</p>
+    <div class="list">
+      <header>
+        <h2>收藏的学者 <span v-if="data">{{ data.items.length }}</span></h2>
+        <input v-if="data?.items.length" v-model="query" type="search" aria-label="筛选收藏"
+          placeholder="搜索姓名、机构或学者标识" />
+      </header>
+      <p v-if="feedback" :class="{ failed }" role="status">{{ feedback }}</p>
+      <AsyncBlock :loading="loading" :error="error" :error-code="errorCode" :empty="!rows.length"
+        :empty-text="data?.items.length ? '没有匹配的学者。' : '还没有收藏学者。在学者档案页点击「收藏」即可添加。'"
+        @retry="run()">
+        <template #empty-action>
+          <button v-if="data?.items.length" type="button" class="btn" @click="query = ''">清除筛选</button>
+          <RouterLink v-else to="/search?scope=scholars">查找学者</RouterLink>
+        </template>
+        <article v-for="row in rows" :key="row.scholarId" class="favorite-item">
+          <div>
+            <RouterLink :to="{ name: 'scholar', params: { id: row.scholarId } }">{{ row.displayName }}</RouterLink>
+            <p>{{ row.organizationName || '机构未提供' }}</p>
+            <small>{{ row.scholarId }} <time v-if="row.favoritedAt" :datetime="row.favoritedAt">收藏于 {{ timeLabel(row.favoritedAt) }}</time></small>
+          </div>
+          <button class="btn" type="button" :disabled="!!busy" :aria-label="'取消收藏 ' + row.displayName" @click="remove(row)">
+            {{ busy === row.scholarId ? '正在移除…' : '取消收藏' }}
+          </button>
+        </article>
+        <footer>按收藏时间倒序显示，最多 100 位。{{ data?.note }}</footer>
+      </AsyncBlock>
     </div>
-  </div>
+  </section>
 </template>
+
+<style scoped>
+.favorites { max-width: 880px; margin: 0 auto; overflow-wrap: anywhere; }
+h1 { margin: 0 0 8px; font-size: 26px; }
+p, small, footer { color: var(--cn-ink-muted); margin: 0; }
+.list { margin-top: 24px; padding: 0 clamp(16px, 3vw, 24px); border: 1px solid var(--cn-hairline); border-radius: 12px; background: var(--cn-surface); }
+header, article { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; padding: 20px 0; }
+h2 { font-size: 18px; margin: 0; }
+h2 span { color: var(--cn-accent); font: 500 15px var(--mono, monospace); }
+header input { max-width: 280px; height: 40px; border-radius: 8px; }
+article, footer { border-top: 1px solid var(--cn-hairline-soft); }
+article > div { flex: 1 1 200px; }
+article a { font-size: 18px; font-weight: 600; color: var(--cn-ink); }
+article a:hover { color: var(--cn-accent); }
+article p { margin: 4px 0; }
+time { display: inline-block; margin-left: 8px; }
+small, footer { font-size: 13px; }
+footer { padding: 16px 0; }
+.btn { height: 36px; border-radius: 8px; }
+.list > p { padding-bottom: 12px; color: var(--cn-accent); }
+.list > p.failed { color: var(--cn-negative); }
+</style>

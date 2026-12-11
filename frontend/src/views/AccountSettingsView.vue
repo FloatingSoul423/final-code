@@ -1,224 +1,164 @@
 <script setup lang="ts">
-/**
- * 账号设置：本人修改口令。
- *
- * 这一页存在的理由不是「表单没地方放」，而是平台**没有邮件通道**：
- *
- *  1. 忘记口令时没有任何自助找回路径，唯一出路是请管理员重置（管理端「账号与角色」）。
- *     这句实话写在页面上，比藏在帮助文档里更有用——否则用户会一直找「忘记密码」链接。
- *  2. 管理员重置后，账号带着「需修改」标记；这一页是清除标记的唯一入口。
- *     标记不清除不会阻断登录，但会一直在顶栏提示，避免一次性口令被长期使用。
- *  3. 改密会让其他设备上的会话立即失效。这条后果必须提前说，而不是等用户回办公室发现被登出。
- */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { accountApi, authApi } from '@/api'
-import { describeError } from '@/composables/useAsync'
+import AsyncBlock from '@/components/AsyncBlock.vue'
+import { describeError, useAsync } from '@/composables/useAsync'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
+const route = useRoute()
+const router = useRouter()
+const roleNames: Record<string, string> = { USER: '用户', REVIEWER: '审核员', PLATFORM_ADMIN: '平台管理员' }
+const mustChange = computed(() => session.session?.mustChangePassword === true)
+const currentInput = ref<HTMLInputElement>()
+const passwords = ref({ current: '', next: '', confirm: '' })
+const changing = ref(false)
+const passwordError = ref('')
+const passwordNote = ref('')
+const mismatch = computed(() => passwords.value.confirm !== '' && passwords.value.next !== passwords.value.confirm)
 
-const form = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
-const busy = ref(false)
-const error = ref('')
-const errorCode = ref('')
-const note = ref('')
+function returnPath() {
+  const target = route.query.redirect
+  if (typeof target !== 'string' || !/^\/(?!\/)/.test(target) || target.includes('\\')) return '/portal'
+  const destination = router.resolve(target)
+  if (['login', 'register', 'not-found', 'portal-account'].includes(String(destination.name))) return '/portal'
+  return destination.fullPath
+}
 
-const mismatch = computed(
-  () => form.value.confirmPassword.length > 0 && form.value.newPassword !== form.value.confirmPassword,
-)
-
-/** 本地只挡「两次不一致」与空值；长度、字符类别由服务端策略裁定，不在这里复制一份规则。 */
-const canSubmit = computed(
-  () =>
-    !busy.value &&
-    form.value.currentPassword.length > 0 &&
-    form.value.newPassword.length > 0 &&
-    form.value.newPassword === form.value.confirmPassword,
-)
-
-async function submit() {
-  if (!canSubmit.value) return
-  busy.value = true
-  error.value = ''
-  errorCode.value = ''
-  note.value = ''
+async function changePassword() {
+  if (changing.value || mismatch.value) return
+  const required = mustChange.value
+  changing.value = true
+  passwordError.value = ''
+  passwordNote.value = ''
   try {
     const result = await authApi.changePassword({
-      currentPassword: form.value.currentPassword,
-      newPassword: form.value.newPassword,
+      currentPassword: passwords.value.current,
+      newPassword: passwords.value.next,
     })
-    form.value = { currentPassword: '', newPassword: '', confirmPassword: '' }
-    note.value = String(result.note ?? '口令已修改。')
-    // 会话里的 authVersion 与 mustChangePassword 都已变化，必须以服务端为准重新读取
+    passwords.value = { current: '', next: '', confirm: '' }
+    passwordNote.value = String(result.note ?? '口令已修改。')
+    // 改密会更新 authVersion，只有新会话确认已清除标记后才返回原页面。
     await session.refresh()
+    if (!session.authenticated) {
+      await router.replace({ name: 'login', query: { redirect: required ? returnPath() : '/portal/account' } })
+    } else if (required && !mustChange.value) {
+      await router.replace(returnPath())
+    }
   } catch (cause) {
-    const described = describeError(cause)
-    error.value = described.message
-    errorCode.value = described.code
+    passwordError.value = describeError(cause).message
   } finally {
-    busy.value = false
+    changing.value = false
   }
 }
 
-// ---------------------------------------------------------------------------
-// 通知邮箱绑定（认领审核回执）
-// ---------------------------------------------------------------------------
-const emailStatus = ref<{
-  email?: string | null
-  verified: boolean
-  verifiedAt?: string | null
-  smtpEnabled: boolean
-}>({ verified: false, smtpEnabled: false })
+const {
+  data: emailStatus, loading: emailLoading, error: emailLoadError, run: loadEmail,
+} = useAsync(accountApi.emailStatus)
 const emailInput = ref('')
 const emailCode = ref('')
-const emailBusy = ref(false)
+const emailField = ref<HTMLInputElement>()
+const emailAction = ref<'send' | 'verify' | 'unbind' | ''>('')
 const emailError = ref('')
 const emailNote = ref('')
+const resendSeconds = ref(0)
+let countdown: number | undefined
 
-async function loadEmail() {
-  try {
-    emailStatus.value = await accountApi.emailStatus()
-  } catch {
-    emailStatus.value = { verified: false, smtpEnabled: false }
-  }
+function clearEmailFeedback() {
+  emailCode.value = ''
+  emailError.value = ''
+  emailNote.value = ''
 }
 
-async function requestEmailCode() {
-  if (!emailInput.value.trim() || emailBusy.value) return
-  emailBusy.value = true
+async function updateEmail(action: 'send' | 'verify' | 'unbind') {
+  if (emailAction.value || (action === 'send' && resendSeconds.value > 0)) return
+  if (action !== 'unbind' && !emailField.value?.reportValidity()) return
+  emailAction.value = action
   emailError.value = ''
   emailNote.value = ''
   try {
-    const res = await accountApi.requestEmailCode(emailInput.value.trim())
-    emailNote.value = res.note
+    if (action === 'send') {
+      const dispatched = await accountApi.requestEmailCode(emailInput.value.trim())
+      if (!emailField.value) return
+      emailCode.value = ''
+      emailNote.value = dispatched.note
+      // 服务端按账号限制每 60 秒请求一次，换邮箱也不能跳过倒计时。
+      const until = Date.now() + 60_000
+      resendSeconds.value = 60
+      countdown = window.setInterval(() => {
+        resendSeconds.value = Math.max(0, Math.ceil((until - Date.now()) / 1000))
+        if (!resendSeconds.value) window.clearInterval(countdown)
+      }, 1000)
+    } else {
+      emailStatus.value = action === 'verify'
+        ? await accountApi.verifyEmail(emailInput.value.trim(), emailCode.value.trim())
+        : await accountApi.unbindEmail()
+      emailInput.value = ''
+      emailCode.value = ''
+      emailNote.value = action === 'verify' ? '通知邮箱已绑定。' : '邮箱已解绑，审核结果仍会发送到站内通知。'
+    }
   } catch (cause) {
     emailError.value = describeError(cause).message
   } finally {
-    emailBusy.value = false
+    emailAction.value = ''
   }
 }
 
-async function confirmEmailBind() {
-  if (!emailInput.value.trim() || !emailCode.value.trim() || emailBusy.value) return
-  emailBusy.value = true
-  emailError.value = ''
-  emailNote.value = ''
-  try {
-    emailStatus.value = await accountApi.verifyEmail(emailInput.value.trim(), emailCode.value.trim())
-    emailCode.value = ''
-    emailNote.value = '通知邮箱已完成验证绑定，后续认领审核结果将同步发送邮件回执。'
-  } catch (cause) {
-    emailError.value = describeError(cause).message
-  } finally {
-    emailBusy.value = false
-  }
-}
+onUnmounted(() => window.clearInterval(countdown))
 
-async function unbindEmail() {
-  if (emailBusy.value) return
-  emailBusy.value = true
-  emailError.value = ''
-  emailNote.value = ''
-  try {
-    emailStatus.value = await accountApi.unbindEmail()
-    emailInput.value = ''
-    emailCode.value = ''
-    emailNote.value = '已解绑通知邮箱，后续审核结果仅通过站内通知送达。'
-  } catch (cause) {
-    emailError.value = describeError(cause).message
-  } finally {
-    emailBusy.value = false
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 数据导出
-// ---------------------------------------------------------------------------
-const exportBusy = ref(false)
+const exporting = ref(false)
 const exportError = ref('')
 const exportNote = ref('')
 
 async function downloadExport() {
-  if (exportBusy.value) return
-  exportBusy.value = true
+  if (exporting.value) return
+  exporting.value = true
   exportError.value = ''
   exportNote.value = ''
   try {
-    const envelope = await accountApi.exportAccountData()
-    const url = URL.createObjectURL(envelope.data)
+    const { data } = await accountApi.exportAccountData()
     const link = document.createElement('a')
-    link.href = url
-    link.download = `account-export-${new Date().toISOString().slice(0, 10)}.json`
-    document.body.appendChild(link)
+    link.href = URL.createObjectURL(data)
+    link.download = 'account-export-' + new Date().toISOString().slice(0, 10) + '.json'
     link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
-    exportNote.value =
-      '已开始下载。文件里是你账号相关的记录；口令哈希、会话信息与认领材料文件本体不在其中。'
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    exportNote.value = '已开始下载。文件包含个人信息，请妥善保管。'
   } catch (cause) {
     exportError.value = describeError(cause).message
   } finally {
-    exportBusy.value = false
+    exporting.value = false
   }
 }
 
-// ---------------------------------------------------------------------------
-// 注销申请
-// ---------------------------------------------------------------------------
-const closure = ref<{ open: boolean; id?: string; effectiveAt?: string; note?: string }>({
-  open: false,
-})
+const {
+  data: closure, loading: closureLoading, error: closureLoadError, run: loadClosure,
+} = useAsync(accountApi.closureStatus)
+const closureDialog = ref<HTMLDialogElement>()
 const closureReason = ref('')
 const closureConfirm = ref('')
 const closureBusy = ref(false)
 const closureError = ref('')
 const closureNote = ref('')
 
-const canRequestClosure = computed(
-  () =>
-    !closureBusy.value &&
-    !closure.value.open &&
-    closureReason.value.trim().length > 0 &&
-    closureConfirm.value.trim() === '注销',
-)
-
-async function loadClosure() {
-  try {
-    closure.value = await accountApi.closureStatus()
-  } catch {
-    // 读不到申请状态不该让整页失败；保持 open=false，用户点击申请时服务端仍会拦重复申请。
-    closure.value = { open: false }
-  }
+function openConfirmation() {
+  if (!closure.value || closure.value.open || !closureReason.value.trim() || closureBusy.value) return
+  closureConfirm.value = ''
+  closureError.value = ''
+  closureNote.value = ''
+  closureDialog.value?.showModal()
 }
 
 async function requestClosure() {
-  if (!canRequestClosure.value) return
+  if (closureBusy.value || closureConfirm.value.trim() !== '注销' || !closureDialog.value?.open) return
   closureBusy.value = true
   closureError.value = ''
-  closureNote.value = ''
   try {
     const result = await accountApi.requestClosure(closureReason.value.trim())
-    closureNote.value = result.note ?? '申请已登记。'
+    closure.value = { open: true, id: result.id, effectiveAt: result.effectiveAt }
     closureReason.value = ''
-    closureConfirm.value = ''
-    await loadClosure()
-  } catch (cause) {
-    const described = describeError(cause)
-    closureError.value = described.message
-  } finally {
-    closureBusy.value = false
-  }
-}
-
-async function cancelClosure() {
-  if (!closure.value.id || closureBusy.value) return
-  closureBusy.value = true
-  closureError.value = ''
-  closureNote.value = ''
-  try {
-    await accountApi.cancelClosure(closure.value.id)
-    closureNote.value = '注销申请已撤销，账号保持可用。'
-    await loadClosure()
+    closureDialog.value?.close()
+    closureNote.value = '已登记注销申请。'
   } catch (cause) {
     closureError.value = describeError(cause).message
   } finally {
@@ -226,233 +166,280 @@ async function cancelClosure() {
   }
 }
 
-function dateLabel(iso?: string): string {
-  if (!iso) return '—'
-  const at = new Date(iso)
-  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString()
+async function cancelClosure() {
+  if (!closure.value?.id || closureBusy.value) return
+  closureBusy.value = true
+  closureError.value = ''
+  closureNote.value = ''
+  try {
+    await accountApi.cancelClosure(closure.value.id)
+    closure.value = { open: false }
+    closureNote.value = '注销申请已撤销，账号保持可用。'
+  } catch (cause) {
+    closureError.value = describeError(cause).message
+  } finally {
+    closureBusy.value = false
+  }
+}
+
+function dateLabel(iso?: string | null) {
+  return iso ? new Date(iso).toLocaleString('zh-CN') : '时间未知'
 }
 
 onMounted(() => {
-  loadClosure()
-  loadEmail()
+  if (mustChange.value) {
+    currentInput.value?.focus()
+  } else {
+    loadEmail()
+    loadClosure()
+  }
 })
 </script>
 
 <template>
-  <div class="panel">
-    <div class="panel-head">
-      <h1 style="margin: 0">账号设置</h1>
-      <span class="tiny faint">登录名与显示名由注册时确定，不在此页修改</span>
-    </div>
-
-    <div class="panel-body">
-      <div v-if="session.session?.mustChangePassword" class="strip warn" style="margin-bottom: 16px">
-        <strong>当前口令是管理员重置的一次性口令。</strong>
-        它只被显示过一次，且不会长期有效——请立即在下方改成只有你知道的口令。
+  <div class="account">
+    <header>
+      <h1>账号设置</h1>
+      <div class="identity">
+        <strong>{{ session.session?.displayName }}</strong>
+        <span>{{ session.session?.username }}</span>
+        <span v-for="role in session.session?.roles" :key="role" class="role">{{ roleNames[role] || role }}</span>
       </div>
+    </header>
 
-      <div class="result-item" style="margin-bottom: 16px">
-        <div class="result-meta">
-          <strong>{{ session.session?.displayName }}</strong>
-          <span class="mono tiny">{{ session.session?.username }}</span>
-          <span class="badge neutral">{{ (session.session?.roles ?? []).join(' · ') }}</span>
-        </div>
-      </div>
-
-      <form style="max-width: 420px" @submit.prevent="submit">
-        <div class="field">
-          <label for="pwd-current">当前口令</label>
-          <input
-            id="pwd-current"
-            v-model="form.currentPassword"
-            type="password"
-            autocomplete="current-password"
-          />
-        </div>
-        <div class="field">
-          <label for="pwd-new">新口令</label>
-          <input
-            id="pwd-new"
-            v-model="form.newPassword"
-            type="password"
-            autocomplete="new-password"
-          />
-          <span class="tiny faint">至少 10 位，须同时包含字母与数字。</span>
-        </div>
-        <div class="field">
-          <label for="pwd-confirm">再次输入新口令</label>
-          <input
-            id="pwd-confirm"
-            v-model="form.confirmPassword"
-            type="password"
-            autocomplete="new-password"
-          />
-          <span v-if="mismatch" class="tiny" style="color: var(--danger)">两次输入的新口令不一致。</span>
-        </div>
-
-        <div v-if="error" class="strip danger" style="margin: 12px 0">
-          <strong>{{ error }}</strong>
-          <span v-if="errorCode" class="mono tiny">（{{ errorCode }}）</span>
-        </div>
-        <div v-if="note" class="strip ok" style="margin: 12px 0">{{ note }}</div>
-
-        <div class="btn-row">
-          <button class="btn" type="submit" :disabled="!canSubmit">
-            {{ busy ? '正在修改…' : '修改口令' }}
-          </button>
-          <span class="tiny faint">修改后，其他设备上的会话会立即失效，需要重新登录。</span>
-        </div>
-      </form>
-
-      <p class="small dim" style="margin-top: 20px; max-width: 640px">
-        平台没有接入邮件或短信，因此<strong>无法自助找回口令</strong>。忘记口令时请联系平台管理员，
-        由管理员在「审计 → 账号与角色」中重置为一次性口令并当面告知；登录后请回到本页立即修改。
-      </p>
-    </div>
-  </div>
-
-  <div class="panel" style="margin-top: 16px">
-    <div class="panel-head">
-      <h2>通知邮箱绑定</h2>
-      <span class="tiny faint">仅用于已验证账号接收认领审核邮件回执</span>
-    </div>
-    <div class="panel-body">
-      <div v-if="emailStatus.verified" class="strip ok" style="margin-bottom: 12px">
-        <strong>已验证邮箱：</strong>
-        <span class="mono">{{ emailStatus.email }}</span>
-        <span class="tiny faint" style="margin-left: 8px">
-          验证于 {{ dateLabel(emailStatus.verifiedAt ?? undefined) }}
-        </span>
-        <div class="btn-row" style="margin-top: 10px">
-          <button class="btn small" :disabled="emailBusy" @click="unbindEmail">
-            {{ emailBusy ? '处理中…' : '解绑邮箱' }}
-          </button>
-        </div>
-      </div>
-
-      <template v-else>
-        <p class="small" style="margin-top: 0">
-          绑定并通过 6 位验证码校验后，门户认领审核结论会在业务事务提交后异步发送邮件回执；
-          未绑定或当前环境关闭 SMTP 时仍保留站内通知。
+    <section class="setting" aria-labelledby="password-title">
+      <div class="intro">
+        <h2 id="password-title">{{ mustChange ? '设置新口令' : '修改口令' }}</h2>
+        <p v-if="mustChange" class="attention" role="alert">
+          你正在使用管理员重置的临时口令。请先修改口令，再继续访问。
         </p>
-        <div class="field" style="max-width: 420px">
-          <label for="bind-email">通知邮箱</label>
-          <input
-            id="bind-email"
-            v-model="emailInput"
-            type="email"
-            maxlength="254"
-            placeholder="name@example.edu.cn"
-          />
+        <p>修改后，其他设备需要重新登录。</p>
+        <p v-if="!mustChange">忘记口令时，请联系管理员重置。通知邮箱仅用于接收审核回执。</p>
+      </div>
+      <form class="stack" @submit.prevent="changePassword" @input="passwordError = ''; passwordNote = ''">
+        <div>
+          <label for="pwd-current">{{ mustChange ? '当前口令（临时口令）' : '当前口令' }}</label>
+          <input id="pwd-current" ref="currentInput" v-model="passwords.current" type="password"
+            autocomplete="current-password" required :disabled="changing" />
         </div>
-        <div class="btn-row" style="margin-bottom: 12px">
-          <button
-            class="btn small"
-            :disabled="emailBusy || !emailInput.trim()"
-            @click="requestEmailCode"
-          >
-            {{ emailBusy ? '发送中…' : '获取 6 位验证码' }}
-          </button>
-          <span v-if="!emailStatus.smtpEnabled" class="tiny faint">
-            当前环境未开启 SMTP 外发，仅登记队列不发信
-          </span>
+        <div>
+          <label for="pwd-new">新口令</label>
+          <input id="pwd-new" v-model="passwords.next" type="password" autocomplete="new-password"
+            required minlength="10" maxlength="128" aria-describedby="pwd-hint" :disabled="changing" />
+          <small id="pwd-hint">10 至 128 位，须同时包含字母和数字。</small>
         </div>
-        <div class="field" style="max-width: 240px">
-          <label for="bind-email-code">6 位验证码</label>
-          <input
-            id="bind-email-code"
-            v-model="emailCode"
-            maxlength="6"
-            placeholder="输入 6 位数字"
-          />
+        <div>
+          <label for="pwd-confirm">再次输入新口令</label>
+          <input id="pwd-confirm" v-model="passwords.confirm" type="password" autocomplete="new-password"
+            required maxlength="128" :aria-invalid="mismatch" :aria-describedby="mismatch ? 'pwd-mismatch' : undefined"
+            :disabled="changing" />
+          <small v-if="mismatch" id="pwd-mismatch" role="alert">两次输入的新口令不一致。</small>
         </div>
-        <div class="btn-row">
-          <button
-            class="btn"
-            :disabled="emailBusy || !emailInput.trim() || emailCode.trim().length !== 6"
-            @click="confirmEmailBind"
-          >
-            {{ emailBusy ? '验证中…' : '验证并绑定邮箱' }}
-          </button>
-        </div>
-      </template>
-
-      <div v-if="emailError" class="strip danger" style="margin-top: 12px">{{ emailError }}</div>
-      <div v-if="emailNote" class="strip ok" style="margin-top: 12px">{{ emailNote }}</div>
-    </div>
-  </div>
-
-  <div class="panel" style="margin-top: 16px">
-    <div class="panel-head">
-      <h2>导出我的数据</h2>
-      <span class="tiny faint">JSON，一次下载</span>
-    </div>
-    <div class="panel-body">
-      <p class="small" style="margin-top: 0">
-        导出的内容包括：账号基本信息、门户授权、认领申请、门户变更申请、成果提交、各门户下的参与关系、
-        最近的站内通知。
-      </p>
-      <p class="small dim">
-        不包含：口令哈希与会话信息、来源采集报文原文、认领材料文件本体、与你无关的审计事件。
-        通知最多 500 条，提交/认领/变更各最多 100 条，上限写在文件的 limits 字段里。
-      </p>
-      <div class="btn-row">
-        <button class="btn" :disabled="exportBusy" @click="downloadExport">
-          {{ exportBusy ? '正在生成…' : '下载数据文件' }}
+        <p v-if="passwordError" role="alert">{{ passwordError }}</p>
+        <p v-if="passwordNote" role="status">{{ passwordNote }}</p>
+        <button id="pwd-submit" class="btn primary" type="submit"
+          :disabled="changing || mismatch || !passwords.current || !passwords.next || !passwords.confirm">
+          {{ changing ? '正在修改…' : mustChange ? '修改口令并继续' : '修改口令' }}
         </button>
-      </div>
-      <div v-if="exportError" class="strip danger" style="margin-top: 12px">{{ exportError }}</div>
-      <div v-if="exportNote" class="strip ok" style="margin-top: 12px">{{ exportNote }}</div>
-    </div>
-  </div>
+      </form>
+    </section>
 
-  <div class="panel" style="margin-top: 16px">
-    <div class="panel-head">
-      <h2>注销账号</h2>
-      <span class="tiny faint">需管理员执行，冷静期内可撤销</span>
-    </div>
-    <div class="panel-body">
-      <p class="small" style="margin-top: 0">
-        注销后账号<strong>停止使用</strong>：无法登录、既有会话立即失效。平台<strong>不会删除</strong>
-        你已产生的业务数据——你批准的成果、提交记录与审计记录会保留，以这个账号为操作人的历史仍然可查。
-      </p>
-      <p class="small dim">
-        原因不是懒：这些记录是「谁在什么时候做了什么」的证据。删掉之后，其他人对这些成果的质疑就
-        再也无法追溯。若你希望某些内容不再公开，请在「我的成果」中逐条处理，或联系管理员。
-      </p>
-
-      <div v-if="closure.open" class="strip warn" style="margin: 12px 0">
-        <div><strong>已提交注销申请。</strong></div>
-        <div class="small" style="margin-top: 4px">
-          冷静期结束时间：{{ dateLabel(closure.effectiveAt) }}。在此之前管理员不能执行注销，
-          你可以随时撤销。
+    <template v-if="!mustChange">
+      <section class="setting" aria-labelledby="email-title">
+        <div class="intro">
+          <h2 id="email-title">通知邮箱绑定</h2>
+          <p>验证邮箱后，可通过邮件接收门户认领审核结果。站内通知始终保留。</p>
+          <p v-if="emailStatus && !emailStatus.smtpEnabled" class="attention">
+            当前环境未开启邮件外发，验证码和审核回执只会进入队列。
+          </p>
         </div>
-        <div class="btn-row" style="margin-top: 10px">
-          <button class="btn small" :disabled="closureBusy" @click="cancelClosure">
-            {{ closureBusy ? '处理中…' : '撤销注销申请' }}
+        <AsyncBlock :loading="emailLoading" :error="emailLoadError" @retry="loadEmail()">
+          <div v-if="emailStatus?.verified" class="stack">
+            <div>
+              <span class="badge ok">已验证</span>
+              <strong class="address">{{ emailStatus.email }}</strong>
+              <small>验证于 {{ dateLabel(emailStatus.verifiedAt) }}</small>
+            </div>
+            <button type="button" class="btn" :disabled="!!emailAction" @click="updateEmail('unbind')">
+              {{ emailAction === 'unbind' ? '正在解绑…' : '解绑邮箱' }}
+            </button>
+          </div>
+          <form v-else class="stack" @submit.prevent="updateEmail('verify')">
+            <div>
+              <label for="bind-email">通知邮箱</label>
+              <input id="bind-email" ref="emailField" v-model="emailInput" type="email" autocomplete="email"
+                required maxlength="254" placeholder="name@example.edu.cn" :disabled="!!emailAction"
+                @input="clearEmailFeedback" />
+            </div>
+            <div>
+              <label for="bind-email-code">6 位验证码</label>
+              <div class="actions">
+                <input id="bind-email-code" v-model="emailCode" type="text" inputmode="numeric"
+                  autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required @input="emailError = ''"
+                  placeholder="输入 6 位数字" :disabled="!!emailAction" />
+                <button id="bind-email-request" type="button" class="btn" :disabled="!!emailAction || !emailInput.trim() || resendSeconds > 0"
+                  @click="updateEmail('send')">
+                  {{ emailAction === 'send' ? '正在请求…' : resendSeconds ? resendSeconds + ' 秒后可重发' : '获取 6 位验证码' }}
+                </button>
+              </div>
+            </div>
+            <button id="bind-email-submit" class="btn primary" type="submit"
+              :disabled="!!emailAction || !emailInput.trim() || !/^[0-9]{6}$/.test(emailCode)">
+              {{ emailAction === 'verify' ? '正在验证…' : '验证并绑定邮箱' }}
+            </button>
+          </form>
+          <p v-if="emailError" role="alert">{{ emailError }}</p>
+          <p v-if="emailNote" role="status">{{ emailNote }}</p>
+        </AsyncBlock>
+      </section>
+
+      <section class="setting" aria-labelledby="export-title">
+        <div class="intro">
+          <h2 id="export-title">导出我的数据</h2>
+          <p>下载 JSON 文件，查看账号、门户授权、参与关系、提交和通知记录。</p>
+        </div>
+        <div class="stack">
+          <p>最多包含 500 条通知，提交、认领和变更记录各 100 条。文件不含密码、会话或认领证明原件。</p>
+          <button type="button" class="btn" :disabled="exporting" @click="downloadExport">
+            {{ exporting ? '正在生成…' : '下载数据文件' }}
           </button>
+          <p v-if="exportError" role="alert">{{ exportError }}</p>
+          <p v-if="exportNote" role="status">{{ exportNote }}</p>
         </div>
-      </div>
+      </section>
 
-      <template v-else>
-        <div class="field" style="max-width: 480px">
-          <label for="closure-reason">注销理由（必填，仅管理员可见）</label>
-          <input id="closure-reason" v-model="closureReason" maxlength="500" />
+      <section class="setting" aria-labelledby="closure-title">
+        <div class="intro">
+          <h2 id="closure-title">注销账号</h2>
+          <p>提交申请后有 7 天冷静期，期间可以撤销。注销生效后，账号将停用，所有登录会话都会失效。</p>
+          <p>已产生的成果、认领、提交与审计记录仍会保留。</p>
         </div>
-        <div class="field" style="max-width: 480px">
-          <label for="closure-confirm">输入「注销」确认</label>
-          <input id="closure-confirm" v-model="closureConfirm" maxlength="4" placeholder="注销" />
-        </div>
-        <div class="btn-row">
-          <button class="btn danger" :disabled="!canRequestClosure" @click="requestClosure">
-            {{ closureBusy ? '提交中…' : '提交注销申请' }}
-          </button>
-          <span class="tiny faint">提交后进入 7 天冷静期，期间可撤销</span>
-        </div>
-      </template>
+        <AsyncBlock :loading="closureLoading" :error="closureLoadError" @retry="loadClosure()">
+          <div v-if="closure?.open" class="stack">
+            <p><strong>注销申请待处理</strong><br />冷静期结束时间为 {{ dateLabel(closure.effectiveAt) }}。</p>
+            <button class="btn" type="button" :disabled="closureBusy" @click="cancelClosure">
+              {{ closureBusy ? '正在撤销…' : '撤销注销申请' }}
+            </button>
+            <p v-if="closureError" role="alert">{{ closureError }}</p>
+          </div>
+          <form v-else class="stack" @submit.prevent="openConfirmation">
+            <div>
+              <label for="closure-reason">注销理由（必填）</label>
+              <textarea id="closure-reason" v-model="closureReason" maxlength="500" required rows="3" />
+              <small>仅用于处理申请，请勿填写口令或验证码。</small>
+            </div>
+            <button id="closure-open" class="btn danger" type="submit" aria-haspopup="dialog"
+              :disabled="closureBusy || !closureReason.trim()">申请注销账号</button>
+          </form>
+          <p v-if="closureNote" role="status">{{ closureNote }}</p>
+        </AsyncBlock>
+      </section>
 
-      <div v-if="closureError" class="strip danger" style="margin-top: 12px">{{ closureError }}</div>
-      <div v-if="closureNote" class="strip ok" style="margin-top: 12px">{{ closureNote }}</div>
-    </div>
+      <dialog id="closure-dialog" ref="closureDialog" aria-labelledby="confirmation-title"
+        aria-describedby="confirmation-warning" @cancel="closureBusy && $event.preventDefault()">
+        <form class="stack" @submit.prevent="requestClosure">
+          <h2 id="confirmation-title">确认申请注销账号？</h2>
+          <p id="confirmation-warning">
+            你正在申请注销 <strong>{{ session.session?.username }}</strong>。7 天冷静期结束后，账号可能被永久停用，已有业务记录将保留。
+          </p>
+          <div>
+            <label for="closure-confirm">输入「注销」确认</label>
+            <input id="closure-confirm" v-model="closureConfirm" type="text" maxlength="4" required
+              autocomplete="off" autofocus :disabled="closureBusy" />
+          </div>
+          <p v-if="closureError" role="alert">{{ closureError }}</p>
+          <div class="actions">
+            <button id="closure-dismiss" class="btn" type="button" :disabled="closureBusy" @click="closureDialog?.close()">取消</button>
+            <button id="closure-submit" class="btn danger" type="submit" :disabled="closureBusy || closureConfirm.trim() !== '注销'">
+              {{ closureBusy ? '提交中…' : '提交注销申请' }}
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.account {
+  max-width: 960px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+  color: var(--cn-ink);
+}
+.account h1 {
+  margin-bottom: 8px;
+  font: 600 26px/1.35 'Newsreader', Georgia, 'Noto Serif SC', 'Microsoft YaHei UI', sans-serif;
+}
+.account h2 { margin: 0; font-size: 18px; }
+.identity, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.identity, .account p, .account small { color: var(--cn-ink-muted); }
+.identity strong, .account p strong { color: var(--cn-ink); }
+.role {
+  background: var(--cn-surface-subtle);
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.setting, dialog {
+  background: var(--cn-surface);
+  border: 1px solid var(--cn-hairline);
+  padding: 24px;
+  border-radius: 12px;
+}
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 24px 40px;
+}
+.setting > *, .stack > *, .account header { min-width: 0; }
+.account p { margin: 0; font-size: 14px; line-height: 1.65; }
+.intro p, .account p[role] { margin-top: 8px; }
+.stack { display: grid; gap: 16px; }
+.stack p[role] { margin: 0; }
+.stack > button { justify-self: start; }
+.account label { display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px; }
+.account small { display: block; margin-top: 6px; font-size: 13px; }
+.account input, .account textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--cn-hairline);
+  border-radius: 8px;
+  color: var(--cn-ink);
+  font: inherit;
+}
+.account input { height: 42px; }
+.account :is(input, textarea):focus {
+  border-color: var(--cn-accent);
+  box-shadow: 0 0 0 3px var(--cn-accent-tint);
+}
+.account [aria-invalid="true"] { border-color: var(--cn-negative); }
+.account [role="alert"] { color: var(--cn-negative); }
+.account [role="status"] { color: var(--cn-positive); }
+.account .attention { color: var(--cn-warn); }
+.account .btn { border-radius: 8px; height: 40px; font-size: 14px; }
+.address { margin-left: 8px; }
+#bind-email-code { flex: 1 1 130px; }
+dialog {
+  width: min(440px, calc(100vw - 32px));
+  color: var(--cn-ink);
+  border-radius: 16px;
+  margin: auto;
+}
+dialog::backdrop { background: rgb(11 40 51 / 38%); }
+dialog .actions { justify-content: flex-end; }
+@media (max-width: 800px) {
+  .setting { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 20px; }
+  .account { gap: 16px; }
+}
+@media (max-width: 480px) {
+  .account input, .account textarea { font-size: 16px; }
+  .account .btn { min-height: 44px; }
+  .setting, dialog { padding: 16px; }
+}
+</style>
