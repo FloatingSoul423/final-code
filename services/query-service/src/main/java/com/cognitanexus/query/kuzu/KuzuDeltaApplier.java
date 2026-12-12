@@ -1,8 +1,8 @@
 package com.cognitanexus.query.kuzu;
 
-import com.kuzudb.Connection;
-import com.kuzudb.PreparedStatement;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.PreparedStatement;
+import com.ladybugdb.Value;
 import java.util.HashMap;
 import java.util.Map;
 

@@ -71,6 +71,11 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: maven
 
+      - name: 安装 LadybugDB 原生扩展
+        run: |
+          bash ops/local/install-ladybug-extensions.sh "$RUNNER_TEMP/ladybug-extensions"
+          echo "CN_LADYBUG_EXTENSION_DIR=$RUNNER_TEMP/ladybug-extensions" >> "$GITHUB_ENV"
+
       - name: 确保 mvnw 可执行
         # 仓库里 mvnw 的执行位曾经缺失（git 记录 100644），本机只能 sh ./mvnw 绕。
         # 本次已在 git index 里改成 100755；这里仍显式 chmod，避免宿主文件系统丢位。
@@ -666,6 +671,11 @@ jobs:
             ops/verify/kuzu-isolated-smoke.py \
             ops/verify/parquet-intake-smoke.py
 
+      - name: 安装 LadybugDB 原生扩展
+        run: |
+          bash ops/local/install-ladybug-extensions.sh "$RUNNER_TEMP/ladybug-extensions"
+          echo "CN_LADYBUG_EXTENSION_DIR=$RUNNER_TEMP/ladybug-extensions" >> "$GITHUB_ENV"
+
       - name: 安装隔离烟测的 Python 依赖
         run: python3 -m pip install --quiet pyarrow "psycopg[binary]"
 
@@ -679,7 +689,7 @@ jobs:
             -Dspotless.check.skip=true -Djacoco.skip=true \
             package 2>&1 | tee /tmp/kuzu-smoke-build.log | tail -40
 
-      - name: 运行 Kùzu 隔离端到端烟测（PG16 导出 + BM25 + 年份 + HNSW + Bloom + 撤权 + 指标）
+      - name: 运行 LadybugDB 隔离端到端烟测（PG16 导出 + BM25 + 年份 + HNSW + Bloom + 撤权 + 指标）
         env:
           CN_KUZU_SMOKE_PG_PORT: ${{ job.services.postgres.ports[5432] }}
           CN_KUZU_SMOKE_PG_PASSWORD: cn_kuzu_ci_fixture

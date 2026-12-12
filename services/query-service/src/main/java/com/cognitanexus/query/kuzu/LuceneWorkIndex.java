@@ -2,10 +2,10 @@ package com.cognitanexus.query.kuzu;
 
 import com.cognitanexus.sharedkernel.BusinessException;
 import com.cognitanexus.sharedkernel.ErrorCode;
-import com.kuzudb.Connection;
-import com.kuzudb.Database;
-import com.kuzudb.KuzuList;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.Database;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.Value;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.Files;
@@ -60,7 +60,7 @@ import org.slf4j.LoggerFactory;
 /**
  * 伴生嵌入式 Apache Lucene 10 全文检索索引（ADR-007）。
  *
- * <p>位于同一快照目录 {@code <snapshot-uuid>/lucene/} 下，与 {@code projection.kuzu} 共用同一
+ * <p>位于同一快照目录 {@code <snapshot-uuid>/lucene/} 下，与 {@code projection.lbug} 共用同一
  * {@code active} 原子指针与 {@code generation + revision} 公开屏障。借助 Block-Max WAND
  * 剪枝与 BKD Tree 年份范围索引，在亿级成果规模下实现毫秒级全文与复合筛选；若目录缺失或版本不符则由上层平滑回退至 Kùzu FTS。
  */
@@ -213,7 +213,7 @@ final class LuceneWorkIndex implements AutoCloseable {
 
   /**
    * 从已导出的 {@code works/part-*.parquet} 离线并行构建伴生 Lucene 索引，原子落盘至
-   * {@code <snapshotDirectory>/lucene/}，全程不修改同目录下的 {@code projection.kuzu}。
+   * {@code <snapshotDirectory>/lucene/}，全程不修改同目录下的 {@code projection.lbug}。
    */
   static long buildFromParquet(
       Path snapshotDirectory,
@@ -691,7 +691,7 @@ final class LuceneWorkIndex implements AutoCloseable {
     if (listValue == null || listValue.isNull()) {
       return List.of();
     }
-    KuzuList list = new KuzuList(listValue);
+    LbugList list = new LbugList(listValue);
     long size = list.getListSize();
     if (size <= 0) {
       return List.of();

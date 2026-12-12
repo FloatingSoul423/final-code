@@ -3,6 +3,8 @@
 此文档只提供可移植入口，不公开演示账号密码或旧设备绝对路径。
 
 ## 编译与验证
+运行依赖图数据库的本地测试前，按[读投影手册](docs/ops/kuzu-read-projection.md#导出构建和发布)安装 LadybugDB 0.23.0 扩展。
+
 ```bash
 ./mvnw -B verify
 cd frontend && npm ci && npm run build && cd ..
@@ -27,7 +29,7 @@ docker compose logs --tail=100
 1. 查看进程健康检查、端口监听（`8081` Core / `8082` Ingestion / `8083` Query）与 Nginx 代理前缀。
 2. 检查 PostgreSQL 三库各自 Flyway 版本及双 Redis 连接（`6379` 会话 / `6380` 缓存，口令不可混用）。
 3. 检查 query 投影水位，勿把「数据在 core 但 query 尚未重建」视为导入失败。
-4. 若启用 Kùzu / 嵌入式 Lucene 只读投影（`CN_KUZU_ENABLED=true`），核对 `CN_KUZU_SNAPSHOT_ROOT/active` 指针、快照目录内 `projection.kuzu` 与伴生 `lucene/` 权限，以及 `(generation, revision)` 是否与 Core 公开屏障一致；关闭 `CN_KUZU_LUCENE_ENABLED=false` 可一键回退至 Kùzu FTS，关闭 `CN_KUZU_ENABLED=false` 可回退至 PostgreSQL。
+4. 若启用 LadybugDB / 嵌入式 Lucene 只读投影（`CN_KUZU_ENABLED=true`），核对 `CN_KUZU_SNAPSHOT_ROOT/active` 指针、快照目录内 `projection.lbug` 与伴生 `lucene/` 权限，以及 `(generation, revision)` 是否与 Core 公开屏障一致；关闭 `CN_KUZU_LUCENE_ENABLED=false` 可一键回退至 LadybugDB FTS，关闭 `CN_KUZU_ENABLED=false` 可回退至 PostgreSQL。
 5. 查看 Outbox/Inbox 积压与任务失败原因，避免直接重置数据库。
 
 详细运维与 1 亿实库部署说明见 [docs/ops/kuzu-read-projection.md](docs/ops/kuzu-read-projection.md) 与 [docs/README.md](docs/README.md)。

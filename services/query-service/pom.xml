@@ -64,9 +64,9 @@
       <artifactId>neo4j-java-driver</artifactId>
     </dependency>
     <dependency>
-      <groupId>com.kuzudb</groupId>
-      <artifactId>kuzu</artifactId>
-      <version>0.11.3</version>
+      <groupId>com.ladybugdb</groupId>
+      <artifactId>lbug</artifactId>
+      <version>0.23.0</version>
     </dependency>
     <dependency>
       <groupId>org.apache.lucene</groupId>

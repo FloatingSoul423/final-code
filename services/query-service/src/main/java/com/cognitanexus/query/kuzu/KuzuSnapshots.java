@@ -2,9 +2,9 @@ package com.cognitanexus.query.kuzu;
 
 import com.cognitanexus.sharedkernel.BusinessException;
 import com.cognitanexus.sharedkernel.ErrorCode;
-import com.kuzudb.Connection;
-import com.kuzudb.Database;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.Database;
+import com.ladybugdb.Value;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -128,10 +128,10 @@ public final class KuzuSnapshots implements AutoCloseable {
         return;
       }
       switchTo(load(id));
-      log.info("Loaded Kuzu snapshot {}", id);
+      log.info("Loaded LadybugDB snapshot {}", id);
     } catch (IOException | RuntimeException | LinkageError ex) {
       // 保留已打开的句柄。搜索还需比较权威版本，不能以加载失败为由跳过版本校验。
-      log.warn("Could not refresh Kuzu snapshot ({})", ex.getClass().getSimpleName());
+      log.warn("Could not refresh LadybugDB snapshot {} ({})", pointer, ex.getMessage());
     }
   }
 
@@ -534,7 +534,7 @@ public final class KuzuSnapshots implements AutoCloseable {
           snapshot.lucene.applyDelta(batch);
         } catch (IOException | RuntimeException ex) {
           log.warn(
-              "Companion Lucene delta replay failed at {}, falling back to Kuzu FTS for snapshot {}: {}",
+              "Companion Lucene delta replay failed at {}, falling back to LadybugDB FTS for snapshot {}: {}",
               batch.target(),
               snapshot.id,
               ex.getMessage());

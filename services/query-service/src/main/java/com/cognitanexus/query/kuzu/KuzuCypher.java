@@ -1,11 +1,11 @@
 package com.cognitanexus.query.kuzu;
 
-import com.kuzudb.Connection;
-import com.kuzudb.DataType;
-import com.kuzudb.DataTypeID;
-import com.kuzudb.KuzuList;
-import com.kuzudb.QueryResult;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.DataType;
+import com.ladybugdb.DataTypeID;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.QueryResult;
+import com.ladybugdb.Value;
 import java.nio.file.Path;
 import java.util.Collection;
 
@@ -48,15 +48,15 @@ final class KuzuCypher {
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'";
   }
 
-  static KuzuList strings(Collection<String> strings) {
+  static LbugList strings(Collection<String> strings) {
     if (strings.isEmpty()) {
       try (var stringType = new DataType(DataTypeID.STRING)) {
-        return new KuzuList(stringType, 0);
+        return new LbugList(stringType, 0);
       }
     }
     Value[] values = strings.stream().map(Value::new).toArray(Value[]::new);
     try {
-      return new KuzuList(values);
+      return new LbugList(values);
     } finally {
       for (Value value : values) {
         value.close();

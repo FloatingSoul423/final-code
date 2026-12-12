@@ -5,13 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cognitanexus.sharedkernel.BusinessException;
 import com.cognitanexus.sharedkernel.ErrorCode;
-import com.kuzudb.Connection;
-import com.kuzudb.Database;
+import com.ladybugdb.Connection;
+import com.ladybugdb.Database;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -56,6 +57,28 @@ class KuzuSnapshotsTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("counts differ");
     assertThat(Files.readString(root.resolve(KuzuSnapshotBuilder.ACTIVE)).strip()).isEqualTo(first);
+  }
+
+  @Test
+  void rejectsLegacySnapshotWithoutCreatingOrReplacingFiles() throws IOException {
+    Path root = Files.createDirectory(temporary.resolve("legacy-snapshots"));
+    String legacyId = UUID.randomUUID().toString();
+    Path directory = Files.createDirectory(root.resolve(legacyId));
+    Path legacyDatabase = directory.resolve("projection.kuzu");
+    Files.writeString(legacyDatabase, "legacy database");
+    Path pointer = root.resolve(KuzuSnapshotBuilder.ACTIVE);
+    Files.writeString(pointer, legacyId + "\n");
+
+    assertThatThrownBy(() -> KuzuSnapshotBuilder.publish(root, legacyId, BUFFER))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Missing LadybugDB snapshot");
+    try (var snapshots = new KuzuSnapshots(root, BUFFER, 2000, 2, true)) {
+      snapshots.refresh();
+      assertThat(snapshots.currentVersion()).isEmpty();
+    }
+    assertThat(directory.resolve(KuzuSnapshotBuilder.DATABASE)).doesNotExist();
+    assertThat(Files.readString(legacyDatabase)).isEqualTo("legacy database");
+    assertThat(Files.readString(pointer).strip()).isEqualTo(legacyId);
   }
 
   @Test

@@ -3,9 +3,9 @@ package com.cognitanexus.query.kuzu;
 import com.cognitanexus.query.consistency.PublicBarrierGuard;
 import com.cognitanexus.query.platform.scope.DataNatureScope;
 import com.cognitanexus.sharedkernel.BusinessException;
-import com.kuzudb.Connection;
-import com.kuzudb.KuzuList;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.Value;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -253,7 +253,7 @@ final class KuzuWorkLookup {
     if (listValue == null || listValue.isNull()) {
       return List.of();
     }
-    KuzuList list = new KuzuList(listValue);
+    LbugList list = new LbugList(listValue);
     long size = list.getListSize();
     if (size <= 0) {
       return List.of();

@@ -51,5 +51,5 @@ PR #1（`f504d44`）已完成后端重型能力底座（Kùzu 0.11.3 读投影�
 
 ### 专项 D：最后两周云端部署、规模压测与交付归档方案
 1. **前期不启云主机**，全部在本地与 GitHub Actions CI 完成上述 A/B/C 三大专项；
-2. **倒数第 2 周**：拉起高配业务主机（32G `compose.huawei-32g.yaml` 或 64G 配置，挂载预构建 `projection.kuzu` 快照与 Redis Bloom）+ 同可用区独立 `k6` 发压机，执行 `cd-deploy` 上线、**≥500 万去重成果 / 100～500+ 并发**压测（`load-kuzu.js` & `load.mjs`）及 Prometheus/Grafana/Alertmanager 告警留证；
+2. **倒数第 2 周**：拉起高配业务主机（32G `compose.huawei-32g.yaml` 或 64G 配置，挂载按 [ADR-008](architecture/ADR-008-ladybugdb-read-projection.md) 预构建的 `projection.lbug` 快照与 Redis Bloom）+ 同可用区独立 `k6` 发压机，执行 `cd-deploy` 上线、**≥500 万去重成果 / 100～500+ 并发**压测（`load-kuzu.js` & `load.mjs`）及 Prometheus/Grafana/Alertmanager 告警留证；
 3. **最后 1 周**：执行 `s3-backup.py` + `restore-drill.sh` 异地恢复对账，将 69 条 AC 从 `NOT RUN` 全部填入实测证据，完成双组成员签认打包。

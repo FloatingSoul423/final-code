@@ -1,5 +1,7 @@
 # ADR-007 以伴生嵌入式 Apache Lucene 10 加速亿级全文检索
 
+> Lucene 伴生索引设计继续适用。下文的图文件、Parquet 读取器与性能数据对应当时的 Kùzu 基线，当前图引擎与快照迁移见 [ADR-008](ADR-008-ladybugdb-read-projection.md)。
+
 | 项目 | 内容 |
 | --- | --- |
 | 日期 | 2026-12-06 |

@@ -59,7 +59,7 @@
 | **M4-02** | S2 | `feat/barrier-singleflight-500vu` | **攻克 500 并发公开水位屏障瓶颈 + PG 重建重试**：<br>1. `core` `/internal/v1/public-barrier` 改读进程内原子快照（仅写事务推进时刷新，**0 SQL**）；<br>2. `query` `PublicBarrierGuard` 引入 **In-flight Singleflight 飞途请求合并** + Keep-Alive 连接池（严格保持零过期缓存与撤权线性化，消除 500 倍内部 HTTP 放大）；<br>3. `MaintenanceController` 增加持续写入下 PG 重建遇 revision 跳变的退避重试；将 `core`/`query` Hikari、Tomcat、Lettuce 池上限全面环境变量化。 | 新增并发 Singleflight 与撤权即时拒绝单测；并发写入下 `smoke-projection-consistency.py` 通过。 |
 | **M4-03** | S2 | `test/kuzu-pg-contract-align` | **Kùzu 与 PG 公开检索/合作网络契约对照与烟测补齐**：<br>对照 SRS/SPEC V2.1 核验 `/search/achievements` 与 `/search/indexed-*`、`KUZU_SHADOW_COMPARE` 合作网络的一致性，编写 `tests/api/smoke-kuzu-search.py`（覆盖水位滞后 503、游标篡改 409、Bloom 防穿透、302 跳转、关闭 Kùzu 回退 PG）。 | `smoke-kuzu-search.py` 与 `NetworkGraphParityTest` 全绿。 |
 | **M4-04** | S2 | `feat/perf-local-rehearsal` | **本地 1 万～10 万级双栈压测预演**：<br>调优 `tests/perf/load.mjs`（`undici` 连接池）与 `tests/perf/load-kuzu.js`（k6），在本地跑通“Parquet 导出 → Kùzu 快照发布 → Bloom 注入 → 500 VU 压测脚本”全套命令链。 | 压测脚本零自身连接池阻塞，指标正常上报 Prometheus。 |
-| **M4-05** | S3–S4 | `chore/cloud-5m-benchmark` | **最后两周云端高配机 500 万规模 / 100～500+ 并发压测与权威报告**：<br>协同同可用区独立 `k6` 发压机，挂载预构建 `projection.kuzu` 快照完成小样本、10 万真实增量、**≥500 万去重成果 / 100～500+ 并发**正式压测及回退演练，按 `AGENTS.md §3.1` 归档报告至 `reports/perf/`。 | 错误率 $<0.1\%$，P50/P95/P99 满足 SRS NF02 阈值，Grafana 截图与分层计数完整。 |
+| **M4-05** | S3–S4 | `chore/cloud-5m-benchmark` | **最后两周云端高配机 500 万规模 / 100～500+ 并发压测与权威报告**：<br>协同同可用区独立 `k6` 发压机，挂载按 [ADR-008](architecture/ADR-008-ladybugdb-read-projection.md) 预构建的 `projection.lbug` 快照完成小样本、10 万真实增量、**≥500 万去重成果 / 100～500+ 并发**正式压测及回退演练，按 `AGENTS.md §3.1` 归档报告至 `reports/perf/`。 | 错误率 $<0.1\%$，P50/P95/P99 满足 SRS NF02 阈值，Grafana 截图与分层计数完整。 |
 
 ---
 

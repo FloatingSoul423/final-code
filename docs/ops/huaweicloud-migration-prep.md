@@ -3,16 +3,16 @@
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | **准备稿（Prepared，尚未在华为云下单部署或执行云上压测）** |
-| 更新日期 | 2026-12-06（原 Neo4j 准备稿为 2026-11-25，保留作对照/回退） |
-| 依据 | [ADR-006](../architecture/ADR-006-kuzu-read-projection.md)、[ADR-007](../architecture/ADR-007-embedded-lucene-search-index.md)、[ADR-005](../architecture/ADR-005-neo4j-graph-projection.md)、AGENTS.md §5 |
+| 更新日期 | 2026-12-12（原 Neo4j 准备稿为 2026-11-25，保留作对照/回退） |
+| 依据 | [ADR-006](../architecture/ADR-006-kuzu-read-projection.md)、[ADR-007](../architecture/ADR-007-embedded-lucene-search-index.md)、[ADR-008](../architecture/ADR-008-ladybugdb-read-projection.md)、[ADR-005](../architecture/ADR-005-neo4j-graph-projection.md)、AGENTS.md §5 |
 | 适用范围 | 1 亿实库单机华为云高性价比部署（主推）及历史 PostgreSQL + Neo4j 对照/回退方案 |
 | 明确不做 | 本文件不创建云资源、不修改 DNS/安全组、不宣称云上压测或 RTO 已通过 |
 
-> **一句话边界**：PostgreSQL 仍是唯一业务事实权威；Kùzu（`245 GiB`）与伴生嵌入式 Lucene 10（`16 GiB`）均为**可离线全量重建的只读读投影**。任何故障均可逐级回退（Lucene → Kùzu FTS → PostgreSQL）。
+> **一句话边界**：PostgreSQL 仍是唯一业务事实权威；LadybugDB 与伴生嵌入式 Lucene 10均为**可离线全量重建的只读读投影**。任何故障均可逐级回退（Lucene → LadybugDB FTS → PostgreSQL）。
 
 ---
 
-## 0. 当前主推方案（2026-12-06）：单机挂载预构建 1 亿实库（1 周按需部署）
+## 0. 当前主推方案：单机挂载预构建 1 亿实库（1 周按需部署）
 
 核心原则：**全量 1 亿库建索引在离线 256 GiB 节点完成，华为云 ECS 只承担在线只读查询、业务服务与轻量 CPU AI 辅助**，省去云上建库高内存成本与独立 RDS/ES 集群费用。
 
@@ -20,7 +20,7 @@
 
 | 定位 | 实例规格（x86 第 9 代独享 CPU） | 存储搭配（均勾选随实例释放） | 168h 固定费估算 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| **高性价比全能推荐（卡 ~¥1,720）** | **`c9.8xlarge.4`**（32 vCPU / 128 GiB，Intel 3.1+ GHz DDR5） | `60G` 系统盘 + `400G 极速型 SSD`（Kùzu+Lucene）+ `200G 通用型 SSD`（Ollama/OCR/PG） | **`~¥1,722`**（余 ~¥278 给流量与安全垫） | 32 核硬隔离：Kùzu + Lucene + Ollama `qwen2.5:7b` + RapidOCR 并发互不干扰，单核主频最高 |
+| **高性价比全能推荐（卡 ~¥1,720）** | **`c9.8xlarge.4`**（32 vCPU / 128 GiB，Intel 3.1+ GHz DDR5） | `60G` 系统盘 + `400G 极速型 SSD`（LadybugDB+Lucene）+ `200G 通用型 SSD`（Ollama/OCR/PG） | **`~¥1,722`**（余 ~¥278 给流量与安全垫） | 32 核硬隔离：LadybugDB + Lucene + Ollama `qwen2.5:7b` + RapidOCR 并发互不干扰，单核主频最高 |
 | **省钱高并发版（卡 ~¥1,273–1,489）** | **`ac9s.8xlarge.4`**（32 vCPU / 128 GiB，AMD 9 代独享，睿频 3.4 GHz） | `60G` 系统盘 + `600G 通用型 SSD`（或 `400G 极速 + 200G 通用`） | **`~¥1,273 – ¥1,489`** | 开启 Lucene 后 BM25 不再吃大 CPU，性价比最高 |
 | **经济 16 核版（卡 ~¥1,161–1,302）** | **`am9.4xlarge.8`**（16 vCPU / 128 GiB，AMD 9 代 DDR5） | `60G` 系统盘 + `400G–600G 极速型 SSD` | **`~¥1,161 – ¥1,302`** | 预算最宽松；高并发压测期间错峰跑 Ollama |
 
@@ -28,8 +28,8 @@
 
 ### 0.2 数据迁移与进程资源配额
 
-1. **免 OBS 零流量费迁移**：利用华为云 **EIP 入方向流量免费（`¥0/GB`）** 规则，在华为云 ECS 上直接 `rsync -avP`（不加 `-z`）从离线节点拉取已验证的 `<snapshot-uuid>/`（`projection.kuzu` `245 GiB` + `lucene/` `16 GiB`）与 `active` 指针。
-2. **128 GiB 主机推荐配额**：
+1. **免 OBS 零流量费迁移**：利用华为云 **EIP 入方向流量免费（`¥0/GB`）** 规则，在华为云 ECS 上直接 `rsync -avP`（不加 `-z`）从离线节点拉取已验证的 `<snapshot-uuid>/`（`projection.lbug` 与同修订 `lucene/`）和对应 `active` 指针。迁移前按新快照实测体积和蓝绿并存空间核算磁盘。
+2. **128 GiB 主机初始配额，以上云实测为准**：
    - `query-service`：`-Xms1g -Xmx4g --add-modules jdk.incubator.vector`，`CN_KUZU_BUFFER_MIB=65536`（64 GiB）、`CN_KUZU_LUCENE_ENABLED=true`、`CN_KUZU_QUERY_THREADS=8`、`CN_KUZU_MAX_CONCURRENT_SEARCHES=2`、`CN_KUZU_QUERY_TIMEOUT_MS=15000`；
    - `Ollama (qwen2.5:7b)`：`OLLAMA_NUM_THREAD=8`、`OLLAMA_KEEP_ALIVE=10m`（约 `6–8 GiB`）；
    - `RapidOCR`（PP-OCRv4 ONNX）+ `FastEmbed`（`bge-small-en-v1.5`）：共约 `1.5–2 GiB`；

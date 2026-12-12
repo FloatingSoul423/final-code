@@ -21,7 +21,8 @@
 
 ## 运维、部署与压测
 
-- [Kùzu + Lucene 公开读投影构建、发布、调优与回退手册](ops/kuzu-read-projection.md)
+- [ADR-008：从 Kùzu 迁移到嵌入式 LadybugDB](architecture/ADR-008-ladybugdb-read-projection.md)
+- [LadybugDB + Lucene 公开读投影构建、发布、调优与回退手册](ops/kuzu-read-projection.md)
 - [1 亿真实论文查询与高并发性能评测报告（10 VU 至 10,000 VU）](ops/kuzu-100m-benchmark-report.md)
 - [华为云部署与迁移准备（当前 1 亿实库单机方案 & 历史 Neo4j 方案）](ops/huaweicloud-migration-prep.md)
 - [对象存储（OBS / OCI S3）认领材料与异地备份说明](ops/oracle-object-storage.md)

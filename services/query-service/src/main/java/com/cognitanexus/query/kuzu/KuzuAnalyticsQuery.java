@@ -2,8 +2,8 @@ package com.cognitanexus.query.kuzu;
 
 import com.cognitanexus.query.platform.scope.DataNatureScope;
 import com.cognitanexus.sharedkernel.BusinessException;
-import com.kuzudb.Connection;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.Value;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;

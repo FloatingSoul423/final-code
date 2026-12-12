@@ -2,9 +2,10 @@ package com.cognitanexus.query.kuzu;
 
 import com.cognitanexus.query.consistency.PublicBarrierGuard.BarrierSnapshot;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.kuzudb.Connection;
-import com.kuzudb.Database;
-import com.kuzudb.KuzuList;
+import com.ladybugdb.Connection;
+import com.ladybugdb.Database;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.SystemConfig;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,7 +31,7 @@ import java.util.stream.Collectors;
 /** 从同一发布版本的 Parquet 重建可独立打开的 Query 快照。 */
 public final class KuzuSnapshotBuilder {
 
-  static final String DATABASE = "projection.kuzu";
+  static final String DATABASE = "projection.lbug";
   static final String ACTIVE = "active";
   static final String META_KEY = "public";
   static final String FTS_INDEX = "work_text";
@@ -139,7 +140,7 @@ public final class KuzuSnapshotBuilder {
     Files.createDirectories(root);
     String id = UUID.randomUUID().toString();
     Path directory = Files.createDirectory(root.resolve(id));
-    try (var database = open(directory, bufferBytes, false);
+    try (var database = create(directory, bufferBytes);
         var connection = new Connection(database)) {
       connection.setMaxNumThreadForExec(threads);
       long t0 = System.nanoTime();
@@ -198,7 +199,7 @@ public final class KuzuSnapshotBuilder {
     Files.createDirectories(root);
     String id = UUID.randomUUID().toString();
     Path directory = Files.createDirectory(root.resolve(id));
-    try (var database = open(directory, bufferBytes, false);
+    try (var database = create(directory, bufferBytes);
         var connection = new Connection(database)) {
       connection.setMaxNumThreadForExec(threads);
       long t0 = System.nanoTime();
@@ -296,7 +297,7 @@ public final class KuzuSnapshotBuilder {
     Manifest manifest = Manifest.read(parquetDir.resolve("manifest.properties"));
     Path directory = snapshotDirectory(root, id);
     Version expected = new Version(manifest.generation(), manifest.revision());
-    // 只读核验同目录 projection.kuzu 版本与 manifest 严格一致，绝不修改原图库文件。
+    // 只读核验同目录 projection.lbug 版本与 manifest 严格一致，绝不修改原图库文件。
     try (var database = open(directory, 256L * 1024L * 1024L, true);
         var connection = new Connection(database)) {
       Version actual = readVersion(connection);
@@ -418,7 +419,7 @@ public final class KuzuSnapshotBuilder {
           if (res.hasNext()) {
             try (var row = res.getNext();
                 var vecVal = row.getValue(0)) {
-              KuzuList list = new KuzuList(vecVal);
+              LbugList list = new LbugList(vecVal);
               long size = list.getListSize();
               sampleVector = new ArrayList<>((int) size);
               for (long i = 0; i < size; i++) {
@@ -1600,14 +1601,40 @@ public final class KuzuSnapshotBuilder {
   }
 
   static Database open(Path directory, long bufferBytes, boolean readOnly) {
-    return new Database(
-        directory.resolve(DATABASE).toAbsolutePath().toString(),
-        bufferBytes,
-        true,
-        readOnly,
-        0,
-        true,
-        -1);
+    Path file = directory.resolve(DATABASE);
+    if (!Files.isRegularFile(file)) {
+      throw new IllegalStateException("Missing LadybugDB snapshot: " + file);
+    }
+    return openDatabase(file, bufferBytes, readOnly);
+  }
+
+  private static Database create(Path directory, long bufferBytes) {
+    return openDatabase(directory.resolve(DATABASE), bufferBytes, false);
+  }
+
+  private static Database openDatabase(Path file, long bufferBytes, boolean readOnly) {
+    var config = new SystemConfig();
+    config.bufferPoolSize = bufferBytes;
+    config.readOnly = readOnly;
+    var database = new Database(file.toAbsolutePath().toString(), config);
+    try (var connection = new Connection(database)) {
+      loadExtension(connection, "fts");
+      loadExtension(connection, "vector");
+      return database;
+    } catch (RuntimeException | LinkageError ex) {
+      database.close();
+      throw ex;
+    }
+  }
+
+  private static void loadExtension(Connection connection, String extension) {
+    String directory = System.getenv("CN_LADYBUG_EXTENSION_DIR");
+    if (directory == null || directory.isBlank()) {
+      KuzuCypher.run(connection, "LOAD " + extension);
+    } else {
+      Path file = Path.of(directory).resolve("lib" + extension + ".lbug_extension");
+      KuzuCypher.run(connection, "LOAD EXTENSION " + KuzuCypher.fileLiteral(file));
+    }
   }
 
   static Version readVersion(Connection connection) {

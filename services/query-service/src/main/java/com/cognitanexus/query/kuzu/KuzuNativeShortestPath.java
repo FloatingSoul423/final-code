@@ -5,9 +5,9 @@ import com.cognitanexus.query.graph.domain.GraphFilterCriteria;
 import com.cognitanexus.query.graph.domain.GraphPathResult;
 import com.cognitanexus.query.graph.domain.GraphWorkEvidence;
 import com.cognitanexus.query.network.domain.NetworkRules;
-import com.kuzudb.Connection;
-import com.kuzudb.KuzuList;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.Value;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -160,7 +160,7 @@ final class KuzuNativeShortestPath {
   }
 
   private static List<String> extractStringList(Value listValue) {
-    KuzuList list = new KuzuList(listValue);
+    LbugList list = new LbugList(listValue);
     long size = list.getListSize();
     List<String> items = new ArrayList<>((int) size);
     for (long i = 0; i < size; i++) {

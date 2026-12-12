@@ -3,9 +3,9 @@ package com.cognitanexus.query.kuzu;
 import com.cognitanexus.query.platform.scope.DataNatureScope;
 import com.cognitanexus.sharedkernel.BusinessException;
 import com.cognitanexus.sharedkernel.ErrorCode;
-import com.kuzudb.Connection;
-import com.kuzudb.KuzuList;
-import com.kuzudb.Value;
+import com.ladybugdb.Connection;
+import com.ladybugdb.LbugList;
+import com.ladybugdb.Value;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -302,10 +302,10 @@ final class KuzuVectorIndex {
     }
   }
 
-  private static KuzuList floatList(List<Float> embedding) {
+  private static LbugList floatList(List<Float> embedding) {
     Value[] items = embedding.stream().map(Value::new).toArray(Value[]::new);
     try {
-      return new KuzuList(items);
+      return new LbugList(items);
     } finally {
       for (Value item : items) {
         item.close();

@@ -1,5 +1,7 @@
 # ADR-006 以 Kùzu 承载可重建公开读投影
 
+> 本文保留 Kùzu 0.11.3 的架构和实测记录。当前嵌入式图引擎与快照迁移见 [ADR-008](ADR-008-ladybugdb-read-projection.md)。
+
 依据为用户选定的 ad.pdf、课程任务书、需求分析报告的公开资格与逐跳证据约束，以及现有 Core / Ingestion / Query 数据归属。三阶段设计材料中的独立 Neo4j 实例、低峰批量发布属于旧实现方案。实施阶段采用 Core 和 Ingestion 各自的 PostgreSQL 库，以及由 Query 独占的 Kùzu 派生投影。现有 PostgreSQL 读模型和 Neo4j 路由在迁移期间提供对照与回退。
 
 ## 现状与取舍

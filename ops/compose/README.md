@@ -19,7 +19,7 @@
 
 ## 读投影引擎（Kùzu + 嵌入式 Lucene / 可选 Neo4j 对照）
 
-- **当前主推读投影（ADR-006 + ADR-007）**：由 `query-service` 独占只读挂载预构建快照目录（`CN_KUZU_SNAPSHOT_ROOT`，含 `projection.kuzu` 与可选伴生 `lucene/`），默认通过 `CN_KUZU_ENABLED=true`、`CN_KUZU_PUBLIC_SEARCH_ENABLED=true`、`CN_KUZU_LUCENE_ENABLED=true` 启用，不新增独立图库或独立搜索集群容器，详细参数见 [docs/ops/kuzu-read-projection.md](../../docs/ops/kuzu-read-projection.md)。
+- **当前主推读投影（ADR-006 至 ADR-008）**：由 `query-service` 独占只读挂载预构建快照目录（`CN_KUZU_SNAPSHOT_ROOT`，含 `projection.lbug` 与可选伴生 `lucene/`），默认通过 `CN_KUZU_ENABLED=true`、`CN_KUZU_PUBLIC_SEARCH_ENABLED=true`、`CN_KUZU_LUCENE_ENABLED=true` 启用，不新增独立图库或独立搜索集群容器，详细参数见 [docs/ops/kuzu-read-projection.md](../../docs/ops/kuzu-read-projection.md)。
 - **历史 Neo4j 路由（ADR-005）**：`compose.yaml` 仍保留 Neo4j 5.26 Community 服务作为对照与回退，query-service 的 Neo4j 图投影**默认关闭**（`CN_QUERY_GRAPH_ENABLED=false`）；图库不可用或投影落后时自动降级回 PostgreSQL。
 
 隔离测试基础设施不要用本文件：

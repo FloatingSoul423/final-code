@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/root/.m2/repository \
 FROM eclipse-temurin:21-jre
 
 # 以非 root 运行。容器逃逸的利用链里，「进程是 root」几乎总是第一步。
-# curl 只用于下面的健康检查：基础镜像不含它，而用一个自制的 TCP 探测会检查得过浅
+# curl 用于安装版本匹配的原生扩展和运行下面的健康检查：基础镜像不含它，而用一个自制的 TCP 探测会检查得过浅
 # （端口通了不等于数据源已就绪）。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl \
@@ -42,7 +42,13 @@ WORKDIR /app
 
 COPY --from=build /workspace/services/query-service/target/query-service-*.jar /app/app.jar
 
-RUN mkdir -p /app/kuzu && chown -R app:app /app
+COPY ops/local/install-ladybug-extensions.sh /tmp/install-ladybug-extensions.sh
+RUN bash /tmp/install-ladybug-extensions.sh /app/ladybug-extensions \
+ && rm /tmp/install-ladybug-extensions.sh \
+ && mkdir -p /app/kuzu \
+ && chown app:app /app/kuzu
+
+ENV CN_LADYBUG_EXTENSION_DIR=/app/ladybug-extensions
 
 USER app
 
