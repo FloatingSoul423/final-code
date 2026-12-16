@@ -1,0 +1,1249 @@
+{
+  "dev_commit": "63113b27ecd9263e65ad95533968842dccf1179f",
+  "timestamp_utc": "2026-12-07T13:04:12.589966+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "dataset": "Upstream smoke fixture, revision 10, 3 synthetic rows (2 public and 1 private)",
+  "core": "Counted loopback public-barrier fixture",
+  "kuzu_text_engine": "Kuzu FTS, Lucene disabled",
+  "samples_per_route": 40,
+  "warmup_per_route": 8,
+  "measurements": {
+    "pg_search": {
+      "path": "/api/v1/public/search/achievements?q=graph&dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 38.273,
+      "p95_ms": 54.761,
+      "p99_ms": 75.403,
+      "latency_samples_ms": [
+        29.523,
+        32.067,
+        38.354,
+        46.404,
+        25.243,
+        31.078,
+        48.601,
+        37.886,
+        53.213,
+        38.273,
+        30.843,
+        32.214,
+        31.687,
+        39.072,
+        45.125,
+        29.775,
+        43.965,
+        36.723,
+        36.766,
+        33.263,
+        36.046,
+        50.956,
+        52.911,
+        38.496,
+        36.189,
+        48.527,
+        34.913,
+        52.075,
+        75.403,
+        53.543,
+        24.066,
+        22.771,
+        56.224,
+        45.656,
+        54.761,
+        52.652,
+        42.003,
+        21.213,
+        33.338,
+        38.903
+      ]
+    },
+    "kuzu_search": {
+      "path": "/api/v1/public/search/indexed-achievements?q=graph&dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 18.151,
+      "p95_ms": 32.861,
+      "p99_ms": 39.463,
+      "latency_samples_ms": [
+        32.861,
+        14.637,
+        30.21,
+        15.868,
+        15.765,
+        16.171,
+        15.185,
+        16.026,
+        20.213,
+        19.143,
+        18.638,
+        31.8,
+        32.628,
+        12.852,
+        26.853,
+        29.072,
+        13.335,
+        29.713,
+        15.938,
+        32.137,
+        17.306,
+        15.6,
+        31.306,
+        18.248,
+        16.909,
+        14.97,
+        17.72,
+        39.463,
+        17.734,
+        24.757,
+        23.196,
+        18.875,
+        18.151,
+        19.987,
+        18.416,
+        34.801,
+        14.896,
+        11.431,
+        10.597,
+        11.672
+      ]
+    },
+    "pg_facets": {
+      "path": "/api/v1/public/search/facets?dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 19.97,
+      "p95_ms": 37.645,
+      "p99_ms": 39.896,
+      "latency_samples_ms": [
+        33.781,
+        15.366,
+        37.645,
+        11.848,
+        12.545,
+        39.896,
+        30.297,
+        17.346,
+        19.074,
+        27.914,
+        32.696,
+        15.334,
+        13.809,
+        19.114,
+        15.645,
+        12.091,
+        13.3,
+        37.089,
+        27.733,
+        30.743,
+        17.157,
+        26.048,
+        12.936,
+        18.399,
+        37.472,
+        22.892,
+        24.557,
+        19.97,
+        15.188,
+        15.53,
+        15.415,
+        37.67,
+        19.48,
+        14.665,
+        20.775,
+        27.42,
+        27.528,
+        35.854,
+        28.425,
+        30.797
+      ]
+    },
+    "kuzu_facets": {
+      "path": "/api/v1/public/search/indexed-facets?dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 16.722,
+      "p95_ms": 35.153,
+      "p99_ms": 37.536,
+      "latency_samples_ms": [
+        35.473,
+        31.015,
+        14.05,
+        11.669,
+        11.832,
+        13.46,
+        25.024,
+        12.233,
+        37.536,
+        29.843,
+        10.785,
+        35.016,
+        16.722,
+        28.877,
+        35.074,
+        31.277,
+        13.642,
+        34.479,
+        12.413,
+        14.336,
+        32.392,
+        32.897,
+        31.036,
+        31.504,
+        10.708,
+        10.492,
+        23.816,
+        9.346,
+        8.298,
+        9.029,
+        8.623,
+        24.419,
+        35.153,
+        31.531,
+        13.613,
+        16.614,
+        13.536,
+        13.023,
+        17.975,
+        18.436
+      ]
+    },
+    "pg_overview": {
+      "path": "/api/v1/public/analytics/overview?dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 21.604,
+      "p95_ms": 38.093,
+      "p99_ms": 55.387,
+      "latency_samples_ms": [
+        15.336,
+        27.39,
+        14.27,
+        23.616,
+        15.027,
+        14.722,
+        17.412,
+        28.238,
+        17.89,
+        12.017,
+        26.445,
+        40.5,
+        11.476,
+        14.24,
+        16.098,
+        30.784,
+        30.566,
+        35.012,
+        13.388,
+        34.233,
+        55.387,
+        17.527,
+        31.482,
+        9.9,
+        10.558,
+        29.665,
+        7.87,
+        23.515,
+        8.815,
+        21.604,
+        32.406,
+        32.628,
+        35.515,
+        15.058,
+        11.951,
+        34.031,
+        32.682,
+        11.798,
+        32.233,
+        38.093
+      ]
+    },
+    "kuzu_overview": {
+      "path": "/api/v1/public/search/indexed-overview?dataNature=ALL",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 16.707,
+      "p95_ms": 39.907,
+      "p99_ms": 44.154,
+      "latency_samples_ms": [
+        43.101,
+        34.292,
+        15.038,
+        16.922,
+        15.649,
+        35.193,
+        21.02,
+        13.576,
+        14.34,
+        31.088,
+        28.695,
+        19.928,
+        28.142,
+        15.558,
+        10.081,
+        24.222,
+        20.951,
+        10.914,
+        7.341,
+        14.061,
+        11.517,
+        25.636,
+        10.058,
+        7.377,
+        14.164,
+        19.236,
+        10.886,
+        39.907,
+        16.707,
+        36.838,
+        32.782,
+        35.927,
+        16.248,
+        14.486,
+        14.904,
+        13.468,
+        11.695,
+        18.406,
+        33.289,
+        44.154
+      ]
+    },
+    "kuzu_detail": {
+      "path": "/api/v1/public/search/indexed-achievements/paper-real",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 23.812,
+      "p95_ms": 48.066,
+      "p99_ms": 65.217,
+      "latency_samples_ms": [
+        26.218,
+        44.074,
+        18.725,
+        26.905,
+        48.066,
+        24.768,
+        36.087,
+        33.397,
+        23.812,
+        22.863,
+        23.379,
+        23.409,
+        26.72,
+        23.392,
+        21.593,
+        34.241,
+        48.268,
+        30.803,
+        21.838,
+        38.416,
+        15.79,
+        16.469,
+        16.335,
+        15.362,
+        47.531,
+        65.217,
+        26.995,
+        22.532,
+        33.173,
+        20.765,
+        22.874,
+        19.63,
+        22.037,
+        33.734,
+        10.418,
+        21.91,
+        24.533,
+        18.141,
+        43.377,
+        30.05
+      ]
+    },
+    "kuzu_path": {
+      "path": "/api/v1/public/network/path?from=confirmed-1&to=confirmed-2",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 44.161,
+      "p95_ms": 66.491,
+      "p99_ms": 82.782,
+      "latency_samples_ms": [
+        37.218,
+        38.388,
+        35.373,
+        39.996,
+        81.993,
+        58.113,
+        44.105,
+        63.571,
+        59.23,
+        66.491,
+        55.957,
+        55.668,
+        45.923,
+        36.444,
+        34.906,
+        37.61,
+        36.469,
+        58.912,
+        59.609,
+        42.409,
+        82.782,
+        52.107,
+        44.875,
+        38.932,
+        50.182,
+        46.576,
+        44.276,
+        29.44,
+        43.49,
+        22.545,
+        30.168,
+        42.787,
+        32.943,
+        37.063,
+        45.879,
+        58.597,
+        30.438,
+        44.161,
+        49.855,
+        52.91
+      ]
+    },
+    "pg_path": {
+      "path": "/api/v1/public/network/path?from=confirmed-1&to=confirmed-2",
+      "concurrent_requests": 1,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 43.329,
+      "p95_ms": 59.898,
+      "p99_ms": 63.084,
+      "latency_samples_ms": [
+        62.164,
+        57.599,
+        63.084,
+        59.898,
+        30.604,
+        36.332,
+        59.655,
+        50.497,
+        50.13,
+        33.905,
+        28.699,
+        31.103,
+        30.612,
+        47.476,
+        47.804,
+        32.533,
+        44.237,
+        41.636,
+        46.923,
+        51.496,
+        43.329,
+        44.938,
+        46.19,
+        50.615,
+        29.548,
+        35.541,
+        39.8,
+        49.404,
+        47.804,
+        50.201,
+        34.882,
+        34.188,
+        37.555,
+        40.712,
+        57.389,
+        42.548,
+        37.879,
+        34.135,
+        52.301,
+        35.316
+      ]
+    }
+  },
+  "parallel_search": {
+    "pg_search": {
+      "path": "/api/v1/public/search/achievements?q=graph&dataNature=ALL",
+      "concurrent_requests": 8,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 41.031,
+      "p95_ms": 127.532,
+      "p99_ms": 136.047,
+      "latency_samples_ms": [
+        54.451,
+        41.031,
+        95.468,
+        80.63,
+        85.514,
+        120.592,
+        127.532,
+        136.047,
+        127.722,
+        110.88,
+        101.498,
+        81.896,
+        78.484,
+        63.239,
+        58.347,
+        62.487,
+        42.41,
+        58.261,
+        38.373,
+        35.917,
+        37.699,
+        49.686,
+        29.621,
+        20.703,
+        32.143,
+        43.847,
+        41.814,
+        24.583,
+        23.903,
+        35.678,
+        34.762,
+        30.912,
+        30.963,
+        31.305,
+        31.046,
+        32.007,
+        31.585,
+        32.16,
+        31.938,
+        31.897
+      ]
+    },
+    "kuzu_search": {
+      "path": "/api/v1/public/search/indexed-achievements?q=graph&dataNature=ALL",
+      "concurrent_requests": 8,
+      "statuses": {
+        "200": 40
+      },
+      "barrier_reads": 40,
+      "p50_ms": 14.609,
+      "p95_ms": 33.958,
+      "p99_ms": 37.775,
+      "latency_samples_ms": [
+        16.954,
+        16.134,
+        29.169,
+        17.675,
+        15.332,
+        16.79,
+        16.642,
+        17.206,
+        15.403,
+        13.44,
+        15.562,
+        13.311,
+        14.262,
+        13.762,
+        15.058,
+        12.277,
+        14.802,
+        10.589,
+        12.171,
+        11.513,
+        13.991,
+        13.041,
+        14.609,
+        12.471,
+        10.072,
+        10.405,
+        11.815,
+        11.269,
+        33.455,
+        26.92,
+        33.958,
+        24.887,
+        24.918,
+        26.83,
+        37.775,
+        35.493,
+        13.102,
+        11.11,
+        12.838,
+        12.141
+      ]
+    }
+  },
+  "contracts": {
+    "pg_search": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "items",
+        "page",
+        "size",
+        "total",
+        "totalRelation",
+        "queryVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "appliedSort",
+        "maxOffset",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "ids": [
+        "paper-real",
+        "paper-demo"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL",
+      "total": 2
+    },
+    "kuzu_search": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "generation",
+        "publishedRevision",
+        "dataNatureScope",
+        "ruleVersion",
+        "queryVersion",
+        "items"
+      ],
+      "ids": [
+        "paper-demo",
+        "paper-real"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL"
+    },
+    "pg_facets": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "topics",
+        "organizations",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "dataNatureScope": "ALL"
+    },
+    "kuzu_facets": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "generation",
+        "publishedRevision",
+        "dataNatureScope",
+        "types",
+        "topics",
+        "organizations",
+        "years"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL"
+    },
+    "pg_overview": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "totals",
+        "byType",
+        "byYear",
+        "achievementsWithUnknownYear",
+        "byNature",
+        "topOrganizations",
+        "topTopics",
+        "topVenues",
+        "citationsBySource",
+        "scope",
+        "countingRules",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt"
+      ],
+      "publishedRevision": 10,
+      "totals": {
+        "achievements": 2,
+        "scholarsWithQualifiedRelation": 2,
+        "contributions": 3,
+        "coauthorPairs": 1,
+        "achievementsWithUnknownOrganization": 1
+      },
+      "byType": [
+        {
+          "key": "PAPER",
+          "achievements": 2
+        }
+      ]
+    },
+    "kuzu_overview": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "generation",
+        "publishedRevision",
+        "dataNatureScope",
+        "totalAchievements",
+        "distinctScholars",
+        "qualifiedAuthorships",
+        "byType",
+        "byYear"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL",
+      "totalAchievements": 2,
+      "byType": {
+        "PAPER": 2
+      }
+    },
+    "kuzu_detail": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "id",
+        "title",
+        "type",
+        "dataNature",
+        "publicationYear",
+        "publishedRevision",
+        "authors",
+        "authorCount",
+        "authorsTruncated",
+        "topics",
+        "organizations"
+      ],
+      "publishedRevision": 10
+    },
+    "kuzu_path": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "graphVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "dataNatureScope",
+        "limits",
+        "edgeRule",
+        "from",
+        "to",
+        "reachable",
+        "hops",
+        "path",
+        "pathNodes",
+        "hopEvidence",
+        "withinLimits",
+        "pathRule",
+        "scope"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "REAL",
+      "reachable": true,
+      "hops": 1,
+      "hopEvidence": [
+        {
+          "from": "confirmed-1",
+          "to": "confirmed-2",
+          "workId": "paper-real",
+          "title": "Graph indexing",
+          "dataNature": "REAL"
+        }
+      ]
+    },
+    "pg_path": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "graphVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "dataNatureScope",
+        "limits",
+        "edgeRule",
+        "from",
+        "to",
+        "reachable",
+        "hops",
+        "path",
+        "pathNodes",
+        "hopEvidence",
+        "withinLimits",
+        "pathRule",
+        "scope"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "REAL",
+      "reachable": true,
+      "hops": 1,
+      "hopEvidence": [
+        {
+          "from": "confirmed-1",
+          "to": "confirmed-2",
+          "workId": "paper-real",
+          "title": "Graph indexing",
+          "dataNature": "REAL"
+        }
+      ]
+    },
+    "default_real": {
+      "pg": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "totalRelation",
+          "queryVersion",
+          "ruleVersion",
+          "publishedRevision",
+          "generatedAt",
+          "appliedSort",
+          "maxOffset",
+          "dataNatureScope",
+          "scopeNote"
+        ],
+        "ids": [
+          "paper-real"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "REAL",
+        "total": 1
+      },
+      "kuzu": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "generation",
+          "publishedRevision",
+          "dataNatureScope",
+          "ruleVersion",
+          "queryVersion",
+          "items"
+        ],
+        "ids": [
+          "paper-real"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "REAL"
+      }
+    },
+    "year_2024": {
+      "pg": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "totalRelation",
+          "queryVersion",
+          "ruleVersion",
+          "publishedRevision",
+          "generatedAt",
+          "appliedSort",
+          "maxOffset",
+          "dataNatureScope",
+          "scopeNote"
+        ],
+        "ids": [
+          "paper-demo"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL",
+        "total": 1
+      },
+      "kuzu": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "generation",
+          "publishedRevision",
+          "dataNatureScope",
+          "ruleVersion",
+          "queryVersion",
+          "items"
+        ],
+        "ids": [
+          "paper-demo"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL"
+      }
+    },
+    "type_patent": {
+      "pg": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "totalRelation",
+          "queryVersion",
+          "ruleVersion",
+          "publishedRevision",
+          "generatedAt",
+          "appliedSort",
+          "maxOffset",
+          "dataNatureScope",
+          "scopeNote"
+        ],
+        "ids": [],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL",
+        "total": 0
+      },
+      "kuzu": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "generation",
+          "publishedRevision",
+          "dataNatureScope",
+          "ruleVersion",
+          "queryVersion",
+          "items"
+        ],
+        "ids": [],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL"
+      }
+    },
+    "organization": {
+      "pg": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "totalRelation",
+          "queryVersion",
+          "ruleVersion",
+          "publishedRevision",
+          "generatedAt",
+          "appliedSort",
+          "maxOffset",
+          "dataNatureScope",
+          "scopeNote"
+        ],
+        "ids": [
+          "paper-real"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL",
+        "total": 1
+      },
+      "kuzu": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "generation",
+          "publishedRevision",
+          "dataNatureScope",
+          "ruleVersion",
+          "queryVersion",
+          "items"
+        ],
+        "ids": [
+          "paper-real"
+        ],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL"
+      }
+    },
+    "no_hit": {
+      "pg": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "items",
+          "page",
+          "size",
+          "total",
+          "totalRelation",
+          "queryVersion",
+          "ruleVersion",
+          "publishedRevision",
+          "generatedAt",
+          "appliedSort",
+          "maxOffset",
+          "dataNatureScope",
+          "scopeNote"
+        ],
+        "ids": [],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL",
+        "total": 0
+      },
+      "kuzu": {
+        "status": 200,
+        "code": "OK",
+        "response_fields": [
+          "generation",
+          "publishedRevision",
+          "dataNatureScope",
+          "ruleVersion",
+          "queryVersion",
+          "items"
+        ],
+        "ids": [],
+        "publishedRevision": 10,
+        "dataNatureScope": "ALL"
+      }
+    },
+    "pg_blank_query": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "items",
+        "page",
+        "size",
+        "total",
+        "totalRelation",
+        "queryVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "appliedSort",
+        "maxOffset",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "ids": [
+        "paper-demo",
+        "paper-real"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL",
+      "total": 2
+    },
+    "kuzu_blank_query": {
+      "status": 400,
+      "code": "INVALID_ARGUMENT"
+    },
+    "pg_page_one": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "items",
+        "page",
+        "size",
+        "total",
+        "totalRelation",
+        "queryVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "appliedSort",
+        "maxOffset",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "ids": [
+        "paper-real"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL",
+      "total": 2
+    },
+    "pg_page_two": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "items",
+        "page",
+        "size",
+        "total",
+        "totalRelation",
+        "queryVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "appliedSort",
+        "maxOffset",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "ids": [
+        "paper-demo"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL",
+      "total": 2
+    },
+    "pg_stale_query_version": {
+      "status": 409,
+      "code": "QUERY_VERSION_CHANGED"
+    },
+    "kuzu_page_one": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "generation",
+        "publishedRevision",
+        "dataNatureScope",
+        "ruleVersion",
+        "queryVersion",
+        "items",
+        "nextCursor"
+      ],
+      "ids": [
+        "paper-demo"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL"
+    },
+    "kuzu_page_two": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "generation",
+        "publishedRevision",
+        "dataNatureScope",
+        "ruleVersion",
+        "queryVersion",
+        "items"
+      ],
+      "ids": [
+        "paper-real"
+      ],
+      "publishedRevision": 10,
+      "dataNatureScope": "ALL"
+    },
+    "kuzu_cursor_filter_changed": {
+      "status": 409,
+      "code": "VERSION_CONFLICT"
+    },
+    "kuzu_hidden_detail": {
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    "pg_invalid_years": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "items",
+        "page",
+        "size",
+        "total",
+        "totalRelation",
+        "queryVersion",
+        "ruleVersion",
+        "publishedRevision",
+        "generatedAt",
+        "appliedSort",
+        "maxOffset",
+        "dataNatureScope",
+        "scopeNote"
+      ],
+      "ids": [],
+      "publishedRevision": 10,
+      "dataNatureScope": "REAL",
+      "total": 0
+    },
+    "kuzu_invalid_years": {
+      "status": 400,
+      "code": "INVALID_ARGUMENT"
+    },
+    "kuzu_detail_pg_only": {
+      "status": 404,
+      "code": "NOT_FOUND"
+    }
+  },
+  "core_detail_contracts": {
+    "paper-real": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "id",
+        "type",
+        "typeLabel",
+        "title",
+        "dataNature",
+        "visibility",
+        "effectiveStatus",
+        "publicationYear",
+        "yearPrecision",
+        "version",
+        "paper",
+        "topics",
+        "contributors",
+        "sources",
+        "sourceCount",
+        "integrity",
+        "integrityNotices"
+      ]
+    },
+    "paper-demo": {
+      "status": 200,
+      "code": "OK",
+      "response_fields": [
+        "id",
+        "type",
+        "typeLabel",
+        "title",
+        "dataNature",
+        "visibility",
+        "effectiveStatus",
+        "publicationYear",
+        "yearPrecision",
+        "version",
+        "dataNatureNote",
+        "paper",
+        "topics",
+        "contributors",
+        "sources",
+        "sourceCount",
+        "integrity",
+        "integrityNotices"
+      ]
+    },
+    "paper-hidden": {
+      "status": 404,
+      "code": "NOT_FOUND"
+    }
+  },
+  "verification": {
+    "query_smoke": "PASS",
+    "core_detail": "PASS",
+    "postgres_major": 16,
+    "jdk": "24.0.2 (Java 21 compilation target)",
+    "method": "40 measured requests with 8 warmups per route, direct loopback, fixture Core barrier counted",
+    "scope": "Synthetic data only. Lucene disabled. No cloud load, reverse proxy, or live Core barrier latency."
+  },
+  "reproduce": {
+    "prerequisites": "Windows PowerShell, Docker, Java, Python with pyarrow and psycopg[binary], and a packaged Query JAR at the repository's target location.",
+    "command": ".\\tests\\perf\\query-baseline\\run_baseline.ps1 -Repository . -Revision (git rev-parse HEAD) -PythonDeps <site-packages-directory> -JavaBin <jdk-bin-directory> -Output <result-json-path>",
+    "core_detail": "Run verify_core_detail.py with --jar, --pg-port and --output against its own fresh cn_kuzu_smoke fixture. Set CN_KUZU_SMOKE_PG_PASSWORD to the fixture password."
+  }
+}
