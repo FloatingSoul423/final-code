@@ -42,7 +42,6 @@ public interface MaintenanceMapper {
       """
       INSERT INTO qry_generation (generation, status, note)
       VALUES (#{generation}, 'BUILDING', #{note})
-      ON CONFLICT (generation) DO NOTHING
       """)
   int createGeneration(@Param("generation") String generation, @Param("note") String note);
 

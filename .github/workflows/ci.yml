@@ -639,6 +639,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -664,35 +673,42 @@ jobs:
             ops/backup/s3-backup.py \
             ops/ai/rapidocr_service.py \
             ops/verify/kuzu-isolated-smoke.py \
+            tests/api/smoke-kuzu-search.py \
             ops/verify/parquet-intake-smoke.py
 
       - name: 安装隔离烟测的 Python 依赖
-        run: python3 -m pip install --quiet pyarrow "psycopg[binary]"
+        run: python3 -m pip install --quiet pyarrow "psycopg[binary]" "redis>=5,<7"
 
       - name: 打包 query-service 并运行 Kùzu / S3 / SMTP / AI 专项测试
         run: |
           set -o pipefail
           chmod +x mvnw
           ./mvnw -B -ntp -pl services/core-service,services/query-service -am \
-            -Dtest='KuzuSnapshotsTest,KuzuExtensionsTest,KuzuIdBloomTest,KuzuSearchCacheTest,S3ObjectStoreTest,AccountEmailAndSmtpTest,AiReviewAssistServiceTest' \
+            -Dtest='KuzuSnapshotsTest,KuzuExtensionsTest,KuzuIdBloomTest,KuzuSearchCacheTest,NetworkGraphParityTest,S3ObjectStoreTest,AccountEmailAndSmtpTest,AiReviewAssistServiceTest' \
             -Dsurefire.failIfNoSpecifiedTests=false \
             -Dspotless.check.skip=true -Djacoco.skip=true \
             package 2>&1 | tee /tmp/kuzu-smoke-build.log | tail -40
 
-      - name: 运行 Kùzu 隔离端到端烟测（PG16 导出 + BM25 + 年份 + HNSW + Bloom + 撤权 + 指标）
+      - name: 运行 Kùzu 和 PostgreSQL 接口烟测及重建重试回归
         env:
           CN_KUZU_SMOKE_PG_PORT: ${{ job.services.postgres.ports[5432] }}
           CN_KUZU_SMOKE_PG_PASSWORD: cn_kuzu_ci_fixture
+          CN_KUZU_SMOKE_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
         run: |
           set -euo pipefail
           JAR=$(find services/query-service/target -maxdepth 1 -name 'query-service-*.jar' \
             ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*.jar.original' | head -1)
           [ -n "$JAR" ] || { echo "未找到 query-service 可执行 jar" >&2; exit 1; }
-          python3 ops/verify/kuzu-isolated-smoke.py \
+          CORE_JAR=$(find services/core-service/target -maxdepth 1 -name 'core-service-*.jar' \
+            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*.jar.original' | head -1)
+          [ -n "$CORE_JAR" ] || { echo "未找到 core-service 可执行 jar" >&2; exit 1; }
+          python3 tests/api/smoke-kuzu-search.py \
             "$JAR" \
             ops/local/export-kuzu-projection.py \
             /tmp/cn-kuzu-ci-scratch \
-            --pg-service-port "$CN_KUZU_SMOKE_PG_PORT"
+            --pg-service-port "$CN_KUZU_SMOKE_PG_PORT" \
+            --redis-service-port "$CN_KUZU_SMOKE_REDIS_PORT" \
+            --core-jar "$CORE_JAR"
 
       - name: 上传诊断日志
         if: failure()
