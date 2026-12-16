@@ -10,6 +10,7 @@
 | `explain.sql` | 与检索／统计／网络实际发出的 SQL 形状一致的固定查询集，含 `EXPLAIN ANALYZE` |
 | `load.mjs` | 活跃用户混合负载生成器（50/20/15/10/5 场景比例、声明思考时间、分位统计） |
 | `load-kuzu.js` | k6 混合读负载，覆盖 BM25、按 ID 查询、合作路径与预期 404 |
+| `rehearse-local.py` | 自动启动隔离依赖、造数、运行 PG / Kùzu 双栈预演并保存证据 |
 
 编排脚本在 `ops/perf/`：`stage-b.sh`（独立部署 + 建库 + 造数 + 计数 + 计划）、`restore-drill.sh`（备份恢复演练）。
 
@@ -27,6 +28,28 @@
 - 服务需要 Redis：`bash ops/local/start-infra.sh`（沙箱下必须以后台任务承载，否则进程组被回收）。
 - `ops/perf/stage-b.sh up` 是前台阻塞的，调用方要用后台任务承载。
 
+## M4-04 本地双栈预演
+
+准备 Docker、Node.js 22+、k6、Python 3.12 和与服务版本匹配的 JDK。先打包 Core、Query，并安装脚本依赖。
+
+```bash
+./mvnw -B -ntp -pl services/core-service,services/query-service -am -DskipTests package
+npm ci --prefix tests/perf
+python -m pip install pyarrow 'psycopg[binary]' 'redis>=5,<7'
+
+python tests/perf/rehearse-local.py \
+  --core-jar services/core-service/target/core-service-0.2.0.jar \
+  --query-jar services/query-service/target/query-service-0.2.0.jar \
+  --backend-revision "$(git rev-parse HEAD)" --k6 "$(command -v k6)" \
+  --rows 10000 --vus 20 --warmup 5 --seconds 10 --out .local/preflight-10k
+```
+
+扩大到 10 万条时，可使用 `--rows 100000 --vus 500 --warmup 15 --seconds 30` 并选择一个新输出目录。脚本在本机临时端口启动 Docker PostgreSQL 16、Redis、Core 和 Query。PG 轮关闭 Kùzu 并使用 `POSTGRES_ONLY`。Kùzu 轮导出同一 Query 投影，经 Parquet 构建并发布快照、为快照 UUID 和修订写入 Redis Bloom，再以 `KUZU_STRICT` 发压。两轮的基础思考时间都是 1 秒，Node 另加 0–499 ms 抖动。该入口直接写入 `SIMULATED` 夹具并对齐水位，原始抓取数、暂存数和拒绝样本均为 0。独立的 Kùzu 搜索探针使用加在固定样本上的关键词。运行后保留查询集、负载结果、各阶段 Prometheus 抓取、数据计数和资源快照。
+
+`load.mjs` 默认给每个 HTTP origin 分配与 VU 相同数量的独立 Undici 连接。可用 `--connections=N` 单独调节。JSON 的 `clientPoolPeakQueued` 记录各 origin 的连接池峰值排队，稳定段延迟包含读完响应体的时间。通过 `--fixtures` 提供本轮已公开的详情和学者 ID，可以避免把容量夹具中的私有成果误计成故障。
+
+实测记录见 [M4-04 本地 PG 与 Kùzu 压测预演](../../reports/perf/m4-04-local-rehearsal-2026-12-08.md)。
+
 ## Kùzu 混合负载
 
 在独立发压机安装 k6，并准备固定 JSON 查询集。各条目的 `dataNature` 必填，按真实数据或合成数据选择作用域。按 ID 的缺失样本可给 `expectedStatus: 404`。
@@ -39,7 +62,7 @@
 ]
 ```
 
-设置隔离环境地址和查询集后启动。经 Nginx 时在地址加 `/query`。`CN_TEST_P95_MS` 指定本轮测试门槛，默认 500 ms。验收记录应附本轮 VU 数、实际 RPS、失败率、数据性质、查询集、预热时间和运行规格。
+设置隔离环境地址和查询集后启动。经 Nginx 时在地址加 `/query`。`CN_TEST_RAMP` 指定升压时间，`CN_TEST_DURATION` 指定稳定段时长。稳定段的 `steady_latency_ms` 包含客户端等待和响应检查，`steady_client_blocked_ms` 与 `steady_client_connecting_ms` 单独记录发压端等待和建连。`steady_requests.count` 记录段内发起请求数，`steady_completions.count` 记录段内发起且完成的请求数，分别除以稳定段秒数可以得到对应的速率。默认 P95 门槛是 500 ms，HTTP 或契约错误率门槛是 1%，可分别使用 `CN_TEST_P95_MS` 和 `CN_TEST_MAX_ERROR_RATE` 配置。使用 `--summary-export` 保留机器可读结果。
 
 ```bash
 CN_TEST_QUERY_URL=http://127.0.0.1:8083 \
