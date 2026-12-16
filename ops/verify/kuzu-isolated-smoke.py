@@ -118,17 +118,29 @@ def assert_search(port, token, revision, nature, expected):
     assert {item["id"] for item in result["items"]} == expected
 
 
-def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None = None):
+def smoke(
+    jar: Path, exporter: Path, pg_bin: Path | None, parent: Path,
+    k6: Path | None = None, *, pg_service_port: int | None = None,
+):
     parent.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="cn-kuzu-smoke-", dir=parent)).resolve()
     print(f"Smoke test work directory: {root}", flush=True)
     database = root / "pg"
-    password_file = root / "pg-password"
-    password = secrets.token_urlsafe(24)
     token = secrets.token_urlsafe(24)
-    with socket.socket() as port_probe:
-        port_probe.bind(("127.0.0.1", 0))
-        pg_port = port_probe.getsockname()[1]
+    if pg_service_port is None:
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            pg_port = port_probe.getsockname()[1]
+        pg_database = "postgres"
+        password = secrets.token_urlsafe(24)
+    else:
+        pg_port = pg_service_port
+        pg_database = "cn_kuzu_smoke"
+        password = os.environ["CN_KUZU_SMOKE_PG_PASSWORD"]
+    connection_settings = {
+        "host": "127.0.0.1", "port": pg_port, "user": "cn_smoke",
+        "dbname": pg_database, "password": password, "connect_timeout": 5,
+    }
 
     environment = {
         key: value for key, value in os.environ.items()
@@ -136,7 +148,7 @@ def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None
     }
     environment.update(
         PGHOST="127.0.0.1", PGPORT=str(pg_port), PGUSER="cn_smoke",
-        PGDATABASE="postgres", PGPASSWORD=password, SMTP_ENABLED="false",
+        PGDATABASE=pg_database, PGPASSWORD=password, SMTP_ENABLED="false",
         SPRING_DATASOURCE_PASSWORD=password, SPRING_FLYWAY_PASSWORD=password,
         CN_QUERY_INBOUND_CORE_TOKEN=token,
     )
@@ -149,21 +161,39 @@ def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None
         )
         return result.stdout.strip() if capture else None
 
-    password_file.write_text(password + "\n", encoding="ascii")
-    try:
-        run([
-            pg_bin / "initdb", "-D", database, "--username=cn_smoke", f"--pwfile={password_file}",
-            "--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--no-locale", "--encoding=UTF8",
-        ], capture=True)
-    finally:
-        password_file.unlink()
+    pg_ctl = None
+    if pg_bin is not None:
+        pg_ctl = pg_bin / "pg_ctl"
+        password_file = root / "pg-password"
+        password_file.write_text(password + "\n", encoding="ascii")
+        try:
+            run([
+                pg_bin / "initdb", "-D", database, "--username=cn_smoke", f"--pwfile={password_file}",
+                "--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--no-locale", "--encoding=UTF8",
+            ], capture=True)
+        finally:
+            password_file.unlink()
 
-    config_path = database / "postgresql.conf"
-    with config_path.open("a", encoding="ascii") as config:
-        config.write(
-            f"\nlisten_addresses = '127.0.0.1'\nport = {pg_port}"
-            "\nunix_socket_directories = ''\nshared_buffers = '24MB'\nmax_connections = 12\n"
-        )
+        config_path = database / "postgresql.conf"
+        with config_path.open("a", encoding="ascii") as config:
+            config.write(
+                f"\nlisten_addresses = '127.0.0.1'\nport = {pg_port}"
+                "\nunix_socket_directories = ''\nshared_buffers = '24MB'\nmax_connections = 12\n"
+            )
+    else:
+        with psycopg.connect(**connection_settings) as connection:
+            if connection.info.server_version // 10000 != 16:
+                raise RuntimeError("Kùzu smoke requires a PostgreSQL 16 service")
+            occupied, = connection.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_namespace
+                    WHERE nspname NOT IN ('information_schema', 'public') AND nspname !~ '^pg_'
+                    UNION ALL
+                    SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace
+                )
+                """).fetchone()
+            if occupied:
+                raise RuntimeError("Kùzu smoke requires a fresh cn_kuzu_smoke database")
 
     java = ["java", "-Xmx224m", "-XX:ActiveProcessorCount=1", f"-Djava.io.tmpdir={root}"]
     builder = [
@@ -196,15 +226,13 @@ def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None
         run([*builder, "publish", snapshots, snapshot, "128"])
 
     def seed(statement):
-        with psycopg.connect(
-            host="127.0.0.1", port=pg_port, user="cn_smoke", dbname="postgres", password=password
-        ) as connection:
+        with psycopg.connect(**connection_settings) as connection:
             connection.execute(statement)
 
-    url = f"jdbc:postgresql://127.0.0.1:{pg_port}/postgres"
-    pg_ctl = pg_bin / "pg_ctl"
+    url = f"jdbc:postgresql://127.0.0.1:{pg_port}/{pg_database}"
     try:
-        run([pg_ctl, "-D", database, "-l", root / "postgres.log", "-w", "-t", "15", "start"])
+        if pg_ctl is not None:
+            run([pg_ctl, "-D", database, "-l", root / "postgres.log", "-w", "-t", "15", "start"])
         with core_fixture() as (core_port, revision), log_path.open("wb") as log:
             process = subprocess.Popen(
                 [*java, "-jar", str(jar), "--server.address=127.0.0.1", "--server.port=0",
@@ -367,8 +395,11 @@ def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None
                 # A publication without the corresponding capture marker requires a new baseline.
                 seed("UPDATE qry_consumer_state SET published_revision=15 WHERE consumer_id='query'")
                 def scrape_after_gap():
-                    with urlopen(f"http://127.0.0.1:{port}/actuator/prometheus", timeout=3) as response:
-                        sample = response.read().decode()
+                    try:
+                        with urlopen(f"http://127.0.0.1:{port}/actuator/prometheus", timeout=5) as response:
+                            sample = response.read().decode()
+                    except TimeoutError:
+                        return None
                     blocked = re.search(r'^cn_kuzu_replay_total\{outcome="blocked"\}\s+(\d+)', sample, re.M)
                     if blocked and int(blocked[1]) > 0 and "cn_kuzu_source_revision 15.0" in sample:
                         return sample
@@ -393,7 +424,7 @@ def smoke(jar: Path, exporter: Path, pg_bin: Path, parent: Path, k6: Path | None
             print("\n".join(log_path.read_text(errors="replace").splitlines()[-35:]), file=sys.stderr)
         raise
     finally:
-        if (database / "postmaster.pid").exists():
+        if pg_ctl is not None and (database / "postmaster.pid").exists():
             run([pg_ctl, "-D", database, "-m", "fast", "-w", "-t", "15", "stop"])
     print("PASS: PostgreSQL export, Kuzu BM25/HNSW, Inbox replay, authorization, revocation, metrics and gap rejection")
 
@@ -403,11 +434,19 @@ def main():
     parser.add_argument("jar", type=Path)
     parser.add_argument("exporter", type=Path)
     parser.add_argument("scratch_parent", type=Path)
-    parser.add_argument("--pg-bin", type=Path, required=True)
+    postgres = parser.add_mutually_exclusive_group(required=True)
+    postgres.add_argument("--pg-bin", type=Path, help="directory containing local PostgreSQL binaries")
+    postgres.add_argument("--pg-service-port", type=int, help="port of a disposable PostgreSQL 16 service on loopback")
     parser.add_argument("--k6-bin", type=Path)
     args = parser.parse_args()
-    smoke(args.jar.resolve(strict=True), args.exporter.resolve(strict=True), args.pg_bin.resolve(strict=True),
-          args.scratch_parent.resolve(), args.k6_bin.resolve(strict=True) if args.k6_bin else None)
+    if args.pg_service_port is not None:
+        if not 1 <= args.pg_service_port <= 65535:
+            parser.error("--pg-service-port must be between 1 and 65535")
+        if not os.environ.get("CN_KUZU_SMOKE_PG_PASSWORD"):
+            parser.error("--pg-service-port requires CN_KUZU_SMOKE_PG_PASSWORD")
+    smoke(args.jar.resolve(strict=True), args.exporter.resolve(strict=True),
+          args.pg_bin.resolve(strict=True) if args.pg_bin else None, args.scratch_parent.resolve(),
+          args.k6_bin.resolve(strict=True) if args.k6_bin else None, pg_service_port=args.pg_service_port)
 
 
 if __name__ == "__main__":
