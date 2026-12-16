@@ -198,9 +198,10 @@ public class InternalController {
    */
   @GetMapping("/public-barrier")
   public ResponseEntity<ApiResponse<Map<String, Object>>> publicBarrier() {
+    var snapshot = outbox.readPublicBarrier();
     Map<String, Object> data = new LinkedHashMap<>();
-    data.put("catalogRevision", outbox.currentRevision());
-    data.put("requiredPublicRevision", outbox.requiredPublicRevision());
+    data.put("catalogRevision", snapshot.catalogRevision());
+    data.put("requiredPublicRevision", snapshot.requiredPublicRevision());
     data.put("note", "requiredPublicRevision 由隐私收紧类变更在同事务推进；落后即代表公开资格尚未核实");
     return ResponseEntity.ok(ApiResponse.ok(data, TraceIdHolder.current()));
   }

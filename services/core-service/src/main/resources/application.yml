@@ -104,6 +104,8 @@ cn:
       ingestion: ${CN_INGESTION_SERVICE_TOKEN:cn_ingestion_service_dev}
       query: ${CN_QUERY_SERVICE_TOKEN:cn_query_service_dev}
   outbox:
+    # 多 Core 共库或离线工具写入水位时，使用 PostgreSQL 作为每次读取的权威。
+    public-barrier-single-writer: ${CN_PUBLIC_BARRIER_SINGLE_WRITER:false}
     # 投递器：领取待投递事件并推送至查询服务
     dispatcher-enabled: true
     batch-size: 200

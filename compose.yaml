@@ -187,6 +187,7 @@ services:
       CN_SESSION_REDIS_PASSWORD: ${CN_SESSION_REDIS_PASSWORD:-cn_session_local_dev}
       # 三个服务之间的事件投递目标，用 compose 服务名
       CN_QUERY_INBOX_URL: http://query-service:8083/internal/v1/inbox/batches
+      CN_PUBLIC_BARRIER_SINGLE_WRITER: ${CN_PUBLIC_BARRIER_SINGLE_WRITER:-false}
       CN_QUERY_SERVICE_TOKEN: ${CN_QUERY_SERVICE_TOKEN:-cn_query_service_dev}
       CN_INGESTION_SERVICE_TOKEN: ${CN_INGESTION_SERVICE_TOKEN:-cn_ingestion_service_dev}
       CN_CLAIM_EVIDENCE_DIR: /app/storage/claim-evidence
@@ -246,6 +247,7 @@ services:
       SPRING_DATA_REDIS_PORT: '6380'
       CN_CACHE_REDIS_PASSWORD: ${CN_CACHE_REDIS_PASSWORD:-cn_cache_local_dev}
       CN_CORE_BASE_URL: http://core-service:8081
+      CN_PUBLIC_BARRIER_BATCHING_ENABLED: ${CN_PUBLIC_BARRIER_BATCHING_ENABLED:-true}
       CN_KUZU_ENABLED: ${CN_KUZU_ENABLED:-false}
       CN_KUZU_SNAPSHOT_ROOT: /app/kuzu
       CN_KUZU_BUFFER_MIB: ${CN_KUZU_BUFFER_MIB:-256}
