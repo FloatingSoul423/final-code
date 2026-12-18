@@ -106,7 +106,7 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
 
 <template>
   <div>
-    <div class="graph-wrap">
+    <div class="graph-wrap cn-coauthor-canvas">
       <svg :viewBox="`0 0 ${WIDTH} ${height}`" role="img" aria-label="合作网络图">
         <!-- 先画边，再画点：否则半透明边会盖在节点文字上，读起来像脏点。 -->
         <g v-for="(line, index) in layout.lines" :key="index">
@@ -115,12 +115,12 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
             :y1="line.from.y"
             :x2="line.to.x"
             :y2="line.to.y"
-            :stroke="line.onPath ? 'var(--accent)' : 'var(--border-strong)'"
+            :stroke="line.onPath ? 'var(--cn-accent)' : 'var(--cn-hairline)'"
             :stroke-width="line.onPath ? 2.4 : 0.6 + (line.edge.strength / maxStrength) * 1.8"
             :opacity="highlightPath && highlightPath.length > 1 ? (line.onPath ? 0.95 : 0.18) : 0.55"
           >
             <title>
-              {{ line.edge.source }} ↔ {{ line.edge.target }} · 共同合格成果 {{ line.edge.strength }} 篇
+              {{ line.edge.source }} ↔ {{ line.edge.target }} · 共同合格论文 {{ line.edge.strength }} 篇
             </title>
           </line>
         </g>
@@ -132,10 +132,10 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
             :r="radiusOf(node)"
             :fill="
               pathSet.has(node.scholarId)
-                ? 'var(--accent)'
+                ? 'var(--cn-accent)'
                 : node.scholarId === centerId
-                  ? 'var(--ok)'
-                  : 'var(--text-faint)'
+                  ? 'var(--cn-positive)'
+                  : 'var(--cn-ink-subtle)'
             "
             :opacity="hovered && hovered !== node.scholarId ? 0.55 : 1"
             @mouseenter="hovered = node.scholarId"
@@ -151,7 +151,7 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
             :x="(layout.points.get(node.scholarId)?.x ?? 0) + radiusOf(node) + 3"
             :y="(layout.points.get(node.scholarId)?.y ?? 0) + 3"
             font-size="10"
-            fill="var(--text)"
+            fill="var(--cn-ink)"
           >
             {{ node.scholarName }}
           </text>
@@ -159,13 +159,13 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
       </svg>
     </div>
 
-    <div class="legend" style="margin-top: 8px">
-      <span><span class="swatch" style="background: var(--ok)"></span>查询中心</span>
-      <span><span class="swatch" style="background: var(--text-faint)"></span>合作者</span>
+    <div class="legend cn-chart-legend">
+      <span><span class="swatch" style="background: var(--cn-positive)"></span>查询中心</span>
+      <span><span class="swatch" style="background: var(--cn-ink-subtle)"></span>合作者</span>
       <span v-if="highlightPath && highlightPath.length > 1">
-        <span class="swatch" style="background: var(--accent)"></span>最短路径
+        <span class="swatch" style="background: var(--cn-accent)"></span>最短路径
       </span>
-      <span class="faint">节点大小与合作度相关，连线粗细为共同合格成果数</span>
+      <span class="faint">节点大小与合作度相关，连线粗细表示共同论文数</span>
     </div>
 
     <p v-if="edgeRule" class="tiny faint" style="margin: 8px 0 0">
@@ -173,3 +173,12 @@ const pathSet = computed(() => new Set(props.highlightPath ?? []))
     </p>
   </div>
 </template>
+
+<style scoped>
+.cn-coauthor-canvas {
+  padding: 12px;
+  border: 1px solid var(--cn-hairline-soft);
+  border-radius: 14px;
+  background: var(--cn-canvas);
+}
+</style>

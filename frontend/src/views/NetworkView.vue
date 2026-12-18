@@ -11,12 +11,14 @@
  * 3. **超限与超时如实报告**。图太大时返回的是明确的「范围过大，请先缩小」而不是一张被静默
  *    截断的图——被截断的图会让人以为「这个人只有这些合作者」。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { queryApi } from '@/api'
+import { publicApi, queryApi } from '@/api'
 import type { CooperationGraph, PathResult } from '@/api/types'
 import { describeError } from '@/composables/useAsync'
 import { useScopeStore } from '@/stores/scope'
+import BarList from '@/components/BarList.vue'
+import CnIcon from '@/components/CnIcon.vue'
 import CoauthorGraph from '@/components/CoauthorGraph.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
 
@@ -25,7 +27,13 @@ const scope = useScopeStore()
 
 const scholarId = ref(String(route.query.scholarId ?? ''))
 const depth = ref(1)
+const loadedCenter = ref('')
 const centerName = ref('')
+const profileCollaborators = ref<{ label: string; to: string; value: number; hint?: string }[]>([])
+const profileLoading = ref(false)
+const profileError = ref('')
+let graphRequest = 0
+let pathRequest = 0
 
 const graph = ref<CooperationGraph | null>(null)
 const graphLoading = ref(false)
@@ -38,6 +46,10 @@ const path = ref<PathResult | null>(null)
 const pathLoading = ref(false)
 const pathError = ref('')
 const pathErrorCode = ref('')
+
+function pathName(id: string) {
+  return path.value?.pathNodes.find((node) => node.scholarId === id)?.scholarName ?? id
+}
 
 /** 供选择：从检索接口取一批学者，避免手输 id。 */
 const candidates = ref<{ scholarId: string; scholarName: string }[]>([])
@@ -63,57 +75,97 @@ async function loadCandidates() {
   }
 }
 
+async function loadProfileCollaborators(id: string, request: number) {
+  profileLoading.value = true
+  profileError.value = ''
+  profileCollaborators.value = []
+  try {
+    const view = await publicApi.scholar(id)
+    if (request !== graphRequest) return
+    const metrics = view.metrics as {
+      topCoauthors?: { scholarId: string; displayName?: string; organizationName?: string; sharedAchievements: number }[]
+    } | undefined
+    profileCollaborators.value = (metrics?.topCoauthors ?? []).map((item) => ({
+      label: item.displayName || item.scholarId,
+      to: '/scholars/' + encodeURIComponent(item.scholarId),
+      value: item.sharedAchievements,
+      hint: item.organizationName,
+    }))
+  } catch (cause) {
+    if (request === graphRequest) profileError.value = describeError(cause).message
+  } finally {
+    if (request === graphRequest) profileLoading.value = false
+  }
+}
+
 async function loadGraph() {
-  if (!scholarId.value) {
+  const id = scholarId.value.trim()
+  const request = ++graphRequest
+  if (!id) {
     graphError.value = '请先指定一个起始学者。'
     graphErrorCode.value = ''
     graph.value = null
+    graphLoading.value = false
+    profileLoading.value = false
+    profileError.value = ''
+    profileCollaborators.value = []
+    loadedCenter.value = ''
     return
   }
+  loadedCenter.value = id
+  void loadProfileCollaborators(id, request)
   graphLoading.value = true
   graphError.value = ''
   graphErrorCode.value = ''
   try {
     const data = await queryApi.graph({
-      scholarId: scholarId.value,
+      scholarId: id,
       depth: depth.value,
       dataNature: scope.nature,
     })
+    if (request !== graphRequest) return
     graph.value = data
-    centerName.value =
-      data.nodes.find((node) => node.scholarId === scholarId.value)?.scholarName ?? ''
+    centerName.value = data.nodes.find((node) => node.scholarId === id)?.scholarName ?? ''
   } catch (cause) {
+    if (request !== graphRequest) return
     const described = describeError(cause)
     graphError.value = described.message
     graphErrorCode.value = described.code
     graph.value = null
   } finally {
-    graphLoading.value = false
+    if (request === graphRequest) graphLoading.value = false
   }
 }
 
 async function findPath() {
-  if (!pathFrom.value || !pathTo.value) {
+  const from = pathFrom.value.trim()
+  const to = pathTo.value.trim()
+  const request = ++pathRequest
+  if (!from || !to) {
     pathError.value = '请填写起点与终点学者标识。'
     path.value = null
+    pathLoading.value = false
     return
   }
+  path.value = null
   pathLoading.value = true
   pathError.value = ''
   pathErrorCode.value = ''
   try {
-    path.value = await queryApi.shortestPath({
-      from: pathFrom.value,
-      to: pathTo.value,
+    const result = await queryApi.shortestPath({
+      from,
+      to,
       dataNature: scope.nature,
     })
+    if (request === pathRequest) path.value = result
   } catch (cause) {
+    if (request !== pathRequest) return
     const described = describeError(cause)
     pathError.value = described.message
     pathErrorCode.value = described.code
     path.value = null
   } finally {
-    pathLoading.value = false
+    if (request === pathRequest) pathLoading.value = false
   }
 }
 
@@ -123,24 +175,33 @@ function useAsStart(id: string) {
   loadGraph()
 }
 
-onMounted(async () => {
-  await loadCandidates()
-  if (scholarId.value) await loadGraph()
+onMounted(() => {
+  void loadCandidates()
+  if (scholarId.value) void loadGraph()
+})
+
+watch(() => scope.nature, () => {
+  void loadCandidates()
+  if (loadedCenter.value) void loadGraph()
+  if (path.value || pathLoading.value) void findPath()
 })
 </script>
 
 <template>
   <div>
-    <h1>合作网络</h1>
+    <header class="cn-public-head">
+      <h1>合作网络</h1>
+      <p>查看学者的共同成果、论文合作图和最短路径证据。</p>
+    </header>
 
     <div class="panel">
       <div class="panel-head">
-        <h2>以学者为中心展开</h2>
+        <h2>从一位学者开始</h2>
         <span class="small dim">口径 <NatureBadge :nature="scope.nature" /></span>
       </div>
       <div class="panel-body">
         <div class="grid cols-3">
-          <div class="field" style="grid-column: span 2">
+          <div class="field cn-network-seed">
             <label for="sid">起始学者</label>
             <input
               id="sid"
@@ -159,7 +220,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="btn-row" style="margin-bottom: 12px">
+        <div class="btn-row cn-network-actions">
           <button class="btn primary" :disabled="graphLoading" @click="loadGraph">加载网络</button>
           <span class="small dim">
             <template v-if="candidatesLoading">正在读取学者候选…</template>
@@ -168,8 +229,7 @@ onMounted(async () => {
               <button
                 v-for="item in candidates.slice(0, 8)"
                 :key="item.scholarId"
-                class="btn small"
-                style="margin-left: 6px"
+                class="cn-pill"
                 @click="useAsStart(item.scholarId)"
               >
                 {{ item.scholarName }}
@@ -178,25 +238,32 @@ onMounted(async () => {
           </span>
         </div>
 
-        <p class="tiny faint">
-          不提供「全平台网络图」：没有起点的全网图既无法阅读，又容易把「两点之间存在路径」
-          误读成「他们合作过」。图只表达直接合作关系。
-        </p>
       </div>
     </div>
+
+    <section v-if="loadedCenter" class="panel" aria-label="四类共同成果">
+      <div class="panel-head">
+        <h2>共同成果合作者</h2>
+        <span class="tiny dim">论文、专利、项目、获奖 · 学者档案口径</span>
+      </div>
+      <div class="panel-body">
+        <p v-if="profileLoading" role="status">正在读取学者档案…</p>
+        <p v-else-if="profileError" class="notice warn">{{ profileError }}</p>
+        <BarList v-else :items="profileCollaborators" empty-text="这位学者的档案暂无合格共同成果统计。" />
+      </div>
+    </section>
 
     <div v-if="graphErrorCode === 'GRAPH_SCOPE_TOO_LARGE'" class="notice warn">
       <strong>该子图超出可展示范围。</strong>
       {{ graphError }}
-      这次的返回是明确的「太大」而不是一张被截断的图——被截断的图会让人误以为「这个人只有这些合作者」。
-      请改用更小深度、加领域或机构筛选，或换一个合作度较低的起点。
+      请减少展开跳数，或更换起始学者。
     </div>
     <div v-else-if="graphErrorCode === 'GRAPH_TIMEOUT'" class="notice warn">
       <strong>图计算超出时间预算。</strong>{{ graphError }}
     </div>
     <div v-else-if="graphError" class="notice danger">
       <strong>读取失败：</strong>{{ graphError }}
-      <div class="tiny mono" style="margin-top: 4px">错误码 {{ graphErrorCode }}</div>
+      <div class="tiny mono cn-network-note">错误码 {{ graphErrorCode }}</div>
     </div>
 
     <div v-if="graphLoading" class="panel">
@@ -210,26 +277,25 @@ onMounted(async () => {
 
       <div v-if="graph.nodes.length === 0" class="panel">
         <div class="empty">
-          没有找到该学者的合作网络。可能原因：他当前没有公开生效的成果、参与关系未达合格状态
-          （待核验 / 争议 / 已排除不建边），或档案尚未认领。
+          当前口径下未找到这位学者的合格论文合作关系。
         </div>
       </div>
 
       <div v-else class="panel">
         <div class="panel-head">
           <h2>
-            子图：{{ graph.nodes.length }} 位学者 · {{ graph.edges.length }} 条合作关系
-            <span v-if="centerName" class="dim" style="font-weight: 400">（{{ centerName }}）</span>
+            论文合作图
+            <span v-if="centerName" class="dim cn-network-note">（{{ centerName }}）</span>
           </h2>
           <span class="small dim mono">
-            {{ graph.graphVersion }} · 已发布修订 {{ graph.publishedRevision }}
+            {{ graph.nodes.length }} 位学者 · {{ graph.edges.length }} 条边 · 修订 {{ graph.publishedRevision }}
           </span>
         </div>
         <div class="panel-body">
           <CoauthorGraph
             :nodes="graph.nodes"
             :edges="graph.edges"
-            :center-id="scholarId"
+            :center-id="loadedCenter"
             :edge-rule="graph.edgeRule"
           />
         </div>
@@ -238,8 +304,8 @@ onMounted(async () => {
 
     <div class="panel">
       <div class="panel-head">
-        <h2>两人之间是否可达</h2>
-        <span class="tiny faint">路径与直连是两件事，结果会标明跳数</span>
+        <h2>论文合作最短路径</h2>
+        <span class="tiny faint">每一跳由共同发表的合格论文提供证据</span>
       </div>
       <div class="panel-body">
         <div class="grid cols-2">
@@ -258,58 +324,102 @@ onMounted(async () => {
             v-if="graph"
             class="btn"
             :disabled="graph.nodes.length < 2"
-            @click="pathTo = graph.nodes.find((n) => n.scholarId !== scholarId)?.scholarId ?? ''"
+            @click="pathTo = graph.nodes.find((n) => n.scholarId !== loadedCenter)?.scholarId ?? ''"
           >
             用当前图中的一位合作者填入终点
           </button>
         </div>
 
-        <div v-if="pathError" class="notice danger" style="margin-top: 14px; margin-bottom: 0">
+        <div v-if="pathError" class="notice danger cn-network-result">
           <strong>查询失败：</strong>{{ pathError }}
         </div>
 
-        <div v-else-if="path" style="margin-top: 14px">
-          <div v-if="!path.reachable" class="notice warn" style="margin-bottom: 0">
-            在给定筛选范围内两点<strong>不连通</strong>。这表示没有一条由合格合作关系串起来的路径，
-            不表示他们一定没合作过——未达合格状态的关系不建边。
-            <div class="tiny faint" style="margin-top: 4px">{{ path.note }}</div>
+        <p v-else-if="pathLoading" role="status">正在计算最短路径…</p>
+        <div v-else-if="path" class="cn-network-result">
+          <div v-if="!path.reachable" class="notice warn">
+            <strong>当前搜索范围内未找到路径。</strong>
+            <div v-if="path.note" class="tiny dim cn-network-note">{{ path.note }}</div>
           </div>
           <div v-else>
-            <div v-if="path.hops === 0" class="notice info" style="margin-bottom: 10px">
-              起点与终点是同一人。
+            <div class="cn-network-path-head">
+              <strong v-if="path.hops === 0">同一学者（0 跳）</strong>
+              <strong v-else-if="path.hops === 1">直接论文合作（1 跳）</strong>
+              <strong v-else>经中间学者可达（{{ path.hops }} 跳）</strong>
+              <span class="tiny dim">修订 {{ path.publishedRevision }}</span>
             </div>
-            <div v-else-if="path.hops === 1" class="notice info" style="margin-bottom: 10px">
-              <strong>1 跳：直接合作关系。</strong>两学者有至少一篇共同合格成果。
-            </div>
-            <div v-else class="notice warn" style="margin-bottom: 10px">
-              <strong>{{ path.hops }} 跳：通过中间人可达，不是直接合作。</strong>
-              把这种关系读成「他们合作过」是常见的误读，因此这里显式区分。
-            </div>
-
-            <ol class="small" style="margin: 0; padding-left: 20px">
+            <ol class="cn-path-nodes" aria-label="路径学者">
               <li v-for="(nodeId, index) in path.path" :key="nodeId">
-                <RouterLink :to="`/scholars/${nodeId}`">
-                  {{ path.pathNodes.find((node) => node.scholarId === nodeId)?.scholarName ?? nodeId }}
-                </RouterLink>
-                <span v-if="index < path.path.length - 1" class="faint"> → </span>
+                <CnIcon v-if="index > 0" name="arrow-right" :size="14" />
+                <RouterLink :to="{ name: 'scholar', params: { id: nodeId } }">{{ pathName(nodeId) }}</RouterLink>
               </li>
             </ol>
 
-            <div v-if="graph && path.path.length > 1" style="margin-top: 14px">
-              <CoauthorGraph
-                :nodes="graph.nodes"
-                :edges="graph.edges"
-                :center-id="pathFrom"
-                :highlight-path="path.path"
-                :edge-rule="graph.edgeRule"
-                :height="380"
-              />
-            </div>
+            <h3 v-if="path.hops > 0">逐跳论文证据</h3>
+            <ol v-if="path.hopEvidence?.length" class="cn-evidence-list">
+              <li v-for="hop in path.hopEvidence" :key="hop.from + ':' + hop.to + ':' + hop.workId">
+                <div class="tiny dim">{{ pathName(hop.from) }} 与 {{ pathName(hop.to) }}</div>
+                <RouterLink :to="{ name: 'achievement', params: { id: hop.workId } }">
+                  {{ hop.title || hop.workId }}
+                </RouterLink>
+              </li>
+            </ol>
+            <p v-else-if="path.hops > 0" class="tiny dim">本次响应未提供逐跳证据。</p>
 
-            <p class="tiny faint" style="margin-top: 10px">{{ path.pathRule }}</p>
+            <p class="tiny dim cn-network-note">{{ path.pathRule }}</p>
           </div>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.cn-network-seed {
+  grid-column: span 2;
+}
+
+.cn-network-actions,
+.cn-network-result {
+  margin-top: 14px;
+}
+
+.cn-network-note {
+  margin-top: 6px;
+  font-weight: 400;
+}
+
+.cn-network-path-head,
+.cn-path-nodes,
+.cn-path-nodes li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cn-path-nodes {
+  list-style: none;
+  margin: 10px 0 16px;
+  padding: 0;
+}
+
+.cn-path-nodes a,
+.cn-evidence-list a {
+  overflow-wrap: anywhere;
+}
+
+.cn-evidence-list {
+  padding-left: 22px;
+}
+
+.cn-evidence-list li {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--cn-hairline-soft);
+}
+
+@media (max-width: 640px) {
+  .cn-network-seed {
+    grid-column: auto;
+  }
+}
+</style>

@@ -27,7 +27,7 @@ const label = computed(() => {
 
 const cls = computed(() => {
   const key = (props.nature || '').toLowerCase()
-  return ['badge', ['real', 'simulated', 'mixed', 'all'].includes(key) ? key : 'neutral']
+  return ['badge cn-nature-badge', ['real', 'simulated', 'mixed', 'all'].includes(key) ? key : 'neutral']
 })
 
 const title = computed(() => {

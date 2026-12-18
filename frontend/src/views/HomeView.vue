@@ -14,6 +14,8 @@ import { useAsync } from '@/composables/useAsync'
 import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 import BarList from '@/components/BarList.vue'
+import CnIcon from '@/components/CnIcon.vue'
+import SearchComposer from '@/components/SearchComposer.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
 import YearTrend from '@/components/YearTrend.vue'
 
@@ -22,6 +24,15 @@ const scope = useScopeStore()
 
 const heroKeyword = ref('')
 const heroYearFrom = ref('')
+const heroYearTo = ref('')
+const heroMode = ref<'achievements' | 'indexed' | 'scholars'>('achievements')
+const exploreTopics = [
+  { label: '机器学习', keyword: 'machine learning' },
+  { label: '气候变化', keyword: 'climate change' },
+  { label: '材料科学', keyword: 'materials science' },
+  { label: '公共卫生', keyword: 'public health' },
+  { label: '数字人文', keyword: 'digital humanities' },
+]
 
 const overview = useAsync<AnalyticsOverview>(() => queryApi.analyticsOverview(scope.nature))
 
@@ -70,13 +81,21 @@ function typeLabel(key: string): string {
 const onlyOneType = computed(() => (overview.data.value?.byType.length ?? 0) === 1)
 
 function heroSearch() {
+  const scholar = heroMode.value === 'scholars'
   router.push({
     name: 'search',
     query: {
       q: heroKeyword.value.trim() || undefined,
-      yearFrom: heroYearFrom.value || undefined,
+      mode: heroMode.value === 'indexed' ? 'indexed' : undefined,
+      scope: scholar ? 'scholars' : undefined,
+      yearFrom: !scholar && heroYearFrom.value ? heroYearFrom.value : undefined,
+      yearTo: !scholar && heroYearTo.value ? heroYearTo.value : undefined,
     },
   })
+}
+
+function pickSuggestion({ kind, id }: { kind: 'achievement' | 'scholar'; id: string }) {
+  router.push({ name: kind, params: { id } })
 }
 
 async function load() {
@@ -97,44 +116,28 @@ watch(() => scope.nature, load)
 
 <template>
   <div>
-    <section class="hero">
-      <h1>检索学术成果与学者</h1>
-      <p class="hero-lede">
-        本平台收录的来源记录均为公开元数据，按来源分别标注，不做跨来源的合并统计。
-        年份、机构、引用量等字段缺失时如实标注为未知，不以默认值填补。
-      </p>
+    <section class="cn-home-hero">
+      <h1>从一个问题开始探索</h1>
+      <p>检索学术成果，发现学者、研究主题与合作关系。</p>
+      <SearchComposer
+        v-model="heroKeyword"
+        v-model:mode="heroMode"
+        v-model:year-from="heroYearFrom"
+        v-model:year-to="heroYearTo"
+        :data-nature="scope.nature"
+        @submit="heroSearch"
+        @pick="pickSuggestion"
+      />
 
-      <form class="hero-search cn-composer" @submit.prevent="heroSearch">
-        <input
-          v-model="heroKeyword"
-          type="search"
-          data-search-input="primary"
-          aria-label="成果检索关键词"
-          placeholder="输入题名关键词、发表载体或 DOI（按 / 快速聚焦）"
-        />
-        <kbd class="cn-kbd" aria-hidden="true">/</kbd>
-        <button class="cn-btn-primary" type="submit">检索成果</button>
-        <RouterLink class="cn-btn-tonal small" to="/search?scope=scholars">找学者</RouterLink>
-      </form>
-
-      <div class="hero-modes">
-        <span>
-          按年份下限
-          <input
-            v-model="heroYearFrom"
-            type="number"
-            placeholder="如 2018"
-            style="width: 92px; height: 28px; font-size: 12.5px; display: inline-block; margin-left: 4px"
-          />
-        </span>
-        <span>·</span>
-        <RouterLink to="/indexed"><strong>500 万 Kùzu 索引库</strong></RouterLink>
-        <span>·</span>
-        <RouterLink to="/search">高级检索与筛选</RouterLink>
-        <span>·</span>
-        <RouterLink to="/hotspots">关键词热点</RouterLink>
-        <span>·</span>
-        <RouterLink to="/network">合作网络查询</RouterLink>
+      <div class="cn-home-topics" aria-label="探索研究方向">
+        <RouterLink
+          v-for="item in exploreTopics"
+          :key="item.keyword"
+          class="cn-pill"
+          :to="{ name: 'search', query: { q: item.keyword, mode: 'indexed' } }"
+        >
+          <CnIcon name="arrow-right" :size="13" />{{ item.label }}
+        </RouterLink>
       </div>
     </section>
 
@@ -148,15 +151,23 @@ watch(() => scope.nature, load)
       </span>
     </div>
 
+    <div v-if="overview.loading.value" class="cn-loading-metrics" role="status" aria-label="正在加载收录概览">
+      <div v-for="index in 4" :key="index" class="metric" aria-hidden="true">
+        <span class="cn-skeleton-line"></span>
+        <span class="cn-skeleton-line is-value"></span>
+        <span class="cn-skeleton-line"></span>
+      </div>
+    </div>
     <AsyncBlock
-      :loading="overview.loading.value"
+      v-else
+      :loading="false"
       :error="overview.error.value"
       :error-code="overview.errorCode.value"
       :empty="overview.data.value === null"
       empty-text="当前口径下没有可统计的公开成果。"
     >
       <template v-if="overview.data.value && totals">
-        <div class="grid cols-4" style="margin-bottom: 18px">
+        <div class="grid cols-4 cn-home-metrics">
           <div class="metric">
             <div class="metric-label">公开成果</div>
             <div class="metric-value">{{ totals.achievements.toLocaleString() }}</div>
@@ -212,8 +223,7 @@ watch(() => scope.nature, load)
             <div class="panel-body">
               <p v-if="unknownShare && unknownShare.percent > 0" class="notice warn tiny">
                 有 {{ unknownShare.unknown.toLocaleString() }} 项（{{ unknownShare.percent }}%）成果没有可归属的
-                「成果发生时机构」。它们<strong>不</strong>计入下面的排名，也不被折算到任何机构的当前名称下——
-                缺失就单列为未知，排名只反映已知归属。
+                「成果发生时机构」，单列为未知。排名仅统计已知归属。
               </p>
               <BarList
                 :items="
@@ -278,10 +288,8 @@ watch(() => scope.nature, load)
                 "
                 empty-text="当前口径下没有可归类的成果。"
               />
-              <p v-if="onlyOneType" class="tiny faint" style="margin: 10px 0 0">
-                当前口径下只有一类成果。平台的四类收录口径（论文 / 专利 / 项目 / 获奖）在数据模型上
-                都受支持，但这里显示的是<strong>实际已收录</strong>的构成——不存在的类别不补零占位，
-                以免看起来像「收录过但数量为 0」。
+              <p v-if="onlyOneType" class="tiny faint cn-home-footnote">
+                当前口径下只收录了一类成果。
               </p>
             </div>
           </div>
@@ -297,7 +305,7 @@ watch(() => scope.nature, load)
                   }))
                 "
               />
-              <p class="tiny faint" style="margin: 10px 0 0">
+              <p class="tiny faint cn-home-footnote">
                 统计范围：{{ overview.data.value.scope.visibility }} /
                 {{ overview.data.value.scope.effectiveStatus }} · {{ overview.data.value.scope.timeWindow }}
               </p>
@@ -315,7 +323,7 @@ watch(() => scope.nature, load)
               当前口径下没有任何来源提供引用量数据。
             </div>
             <div v-else class="scroll-x">
-              <table class="data">
+              <table class="cn-data-table">
                 <thead>
                   <tr>
                     <th>来源</th>
@@ -337,32 +345,11 @@ watch(() => scope.nature, load)
                 </tbody>
               </table>
             </div>
-            <p class="small dim" style="margin: 10px 0 0">{{ citationNote }}</p>
+            <p class="small dim cn-home-footnote">{{ citationNote }}</p>
           </div>
         </div>
 
-        <div class="section-head"><h2>可从哪些入口进入</h2></div>
-
-        <div class="entry-grid">
-          <div class="entry">
-            <h3><RouterLink to="/search">成果检索</RouterLink></h3>
-            <p>按关键词、年份、机构、领域组合筛选，结果按查询版本锁定，跨页不会混入不同时刻的数据。</p>
-          </div>
-          <div class="entry">
-            <h3><RouterLink to="/network">合作网络</RouterLink></h3>
-            <p>沿合格合作关系展开子图，并支持两位学者之间的最短路径查询。待核验与已排除关系不参与建边。</p>
-          </div>
-          <div class="entry">
-            <h3><RouterLink to="/ops">一致性与投递</RouterLink></h3>
-            <p>公开视图的水位、修订连续性与投递台账。用来判断「现在这份结果是什么时刻的」。</p>
-          </div>
-          <div class="entry">
-            <h3><RouterLink to="/portal">我的门户</RouterLink></h3>
-            <p>学者本人可提交认领申请与档案修订申请。修订申请不会立即生效，需经审核并全程留痕。</p>
-          </div>
-        </div>
-
-        <div class="panel" style="margin-top: 18px">
+        <div class="panel cn-home-metrics">
           <div class="panel-head"><h2>计数规则</h2></div>
           <div class="panel-body">
             <dl class="dl">
@@ -371,10 +358,67 @@ watch(() => scope.nature, load)
                 <dd>{{ rule }}</dd>
               </template>
             </dl>
-            <p class="small dim" style="margin: 12px 0 0">{{ overview.data.value.scope.note }}</p>
+            <p class="small dim cn-home-footnote">{{ overview.data.value.scope.note }}</p>
           </div>
         </div>
       </template>
     </AsyncBlock>
   </div>
 </template>
+
+<style scoped>
+.cn-home-hero {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 704px);
+  margin: 0 auto;
+  padding: clamp(32px, 5vw, 64px) 0;
+  text-align: center;
+}
+
+.cn-home-hero h1 {
+  margin: 0;
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.cn-home-hero p {
+  margin: 0 0 8px;
+  color: var(--cn-ink-muted);
+}
+
+.cn-home-topics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.cn-home-topics a {
+  border-radius: var(--radius-sm);
+  color: var(--cn-accent);
+  text-decoration: none;
+}
+
+.cn-home-topics a:hover {
+  background: var(--cn-accent-tint);
+  border-color: var(--cn-accent);
+}
+
+.cn-home-metrics {
+  margin-bottom: 24px;
+}
+
+.cn-home-footnote {
+  margin: 10px 0 0;
+}
+
+@media (min-width: 360px) and (max-width: 640px) {
+  .cn-home-metrics.grid,
+  .cn-loading-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+</style>

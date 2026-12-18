@@ -6,14 +6,15 @@
  *
  * 1. **建议失败不打断输入**：接口报错时静默收起下拉，用户照常回车检索。建议是辅助，不是前置条件；
  *    在输入框下方弹一条红色错误，只会让正在打字的人以为自己不能检索。
- * 2. **请求竞态**：连续敲字时慢响应会盖掉新结果。用递增序号丢弃旧响应，与检索页同一套做法。
+ * 2. **请求竞态**：关键词、查找对象或数据口径变化时立即取消旧请求。
  * 3. **中文输入法**：选字时按回车会触发 keydown，若不判 isComposing，用户每选一次字就被跳转一次。
  *
  * 下拉内容只来自服务端，前端不做二次过滤：能出现在这里的前提是「公开生效」，那条规则由服务端守。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { queryApi } from '@/api'
 import type { SearchSuggestions } from '@/api/types'
+import CnIcon from './CnIcon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -22,6 +23,8 @@ const props = withDefaults(
     ariaLabel?: string
     dataNature?: string
     limit?: number
+    primary?: boolean
+    suggestKind?: 'achievement' | 'scholar' | 'none' | 'both'
     /**
      * 只渲染输入框，不渲染「检索」按钮。
      *
@@ -30,7 +33,7 @@ const props = withDefaults(
      */
     hideButton?: boolean
   }>(),
-  { placeholder: '', ariaLabel: '检索关键词', limit: 6, hideButton: false },
+  { placeholder: '', ariaLabel: '检索关键词', limit: 6, hideButton: false, suggestKind: 'both' },
 )
 
 const emit = defineEmits<{
@@ -57,9 +60,11 @@ const open = ref(false)
 const active = ref(-1)
 const data = ref<SearchSuggestions | null>(null)
 const loading = ref(false)
+const focused = ref(false)
+const listId = `suggest-list-${useId()}`
 
 let debounceTimer: number | undefined
-let seq = 0
+let controller: AbortController | undefined
 
 const items = computed<Suggestion[]>(() => {
   const current = data.value
@@ -67,13 +72,13 @@ const items = computed<Suggestion[]>(() => {
     return []
   }
   return [
-    ...current.achievements.map((item) => ({
+    ...(props.suggestKind === 'scholar' ? [] : current.achievements).map((item) => ({
       kind: 'achievement' as const,
       id: item.id,
       label: item.title,
       meta: [item.publicationYear ?? '年份未知', TYPE_LABELS[item.type] ?? item.type].join(' · '),
     })),
-    ...current.scholars.map((item) => ({
+    ...(props.suggestKind === 'achievement' ? [] : current.scholars).map((item) => ({
       kind: 'scholar' as const,
       id: item.scholarId,
       label: item.scholarName,
@@ -82,54 +87,55 @@ const items = computed<Suggestion[]>(() => {
   ]
 })
 
-const achievementCount = computed(() => data.value?.achievements.length ?? 0)
+const achievementCount = computed(() =>
+  props.suggestKind === 'scholar' ? 0 : data.value?.achievements.length ?? 0,
+)
+const inputValue = computed({
+  get: () => props.modelValue,
+  set: (value: string) => emit('update:modelValue', value),
+})
 
 watch(
-  () => props.modelValue,
-  (value) => {
+  [() => props.modelValue, () => props.dataNature, () => props.suggestKind],
+  ([value]) => {
     const keyword = value.trim()
-    window.clearTimeout(debounceTimer)
-    if (!keyword) {
-      seq += 1
-      data.value = null
-      open.value = false
-      active.value = -1
-      loading.value = false
-      return
-    }
+    cancelPending()
+    data.value = null
+    close()
+    loading.value = false
+    if (!keyword || props.suggestKind === 'none') return
     debounceTimer = window.setTimeout(() => load(keyword), 220)
   },
 )
 
-onBeforeUnmount(() => window.clearTimeout(debounceTimer))
+function cancelPending() {
+  window.clearTimeout(debounceTimer)
+  controller?.abort()
+}
+
+onBeforeUnmount(cancelPending)
 
 async function load(keyword: string) {
-  const mine = ++seq
+  const request = new AbortController()
+  controller = request
   loading.value = true
   try {
-    const result = await queryApi.suggest(keyword, props.dataNature, props.limit)
-    if (mine !== seq) {
-      return
-    }
+    const result = await queryApi.suggest(keyword, props.dataNature, props.limit, request.signal)
+    if (request.signal.aborted) return
     data.value = result
     active.value = -1
-    open.value = items.value.length > 0
+    open.value = focused.value && items.value.length > 0
   } catch {
-    if (mine !== seq) {
-      return
-    }
+    if (request.signal.aborted) return
     // 建议失败当作「没有建议」，不抛给用户看。
     data.value = null
     open.value = false
   } finally {
-    if (mine === seq) {
+    if (controller === request) {
       loading.value = false
+      controller = undefined
     }
   }
-}
-
-function onInput(event: Event) {
-  emit('update:modelValue', (event.target as HTMLInputElement).value)
 }
 
 function onSubmit(event?: KeyboardEvent) {
@@ -143,7 +149,7 @@ function onSubmit(event?: KeyboardEvent) {
     choose(active.value)
     return
   }
-  close()
+  dismiss()
   emit('submit', props.modelValue.trim())
 }
 
@@ -151,7 +157,7 @@ function move(step: number) {
   if (!open.value || items.value.length === 0) {
     return
   }
-  const next = active.value + step
+  const next = active.value < 0 && step < 0 ? items.value.length - 1 : active.value + step
   active.value = (next + items.value.length) % items.value.length
 }
 
@@ -161,7 +167,7 @@ function choose(index: number) {
     onSubmit()
     return
   }
-  close()
+  dismiss()
   emit('pick', { kind: item.kind, id: item.id })
 }
 
@@ -170,12 +176,18 @@ function close() {
   active.value = -1
 }
 
+function dismiss() {
+  cancelPending()
+  close()
+}
+
 function onBlur() {
-  // 延迟关闭给点击留出时间：直接关会让 mousedown 落在已移除的节点上，点击落空。
-  window.setTimeout(close, 120)
+  focused.value = false
+  close()
 }
 
 function reopen() {
+  focused.value = true
   if (items.value.length > 0) {
     open.value = true
   }
@@ -188,40 +200,42 @@ function reopen() {
 <template>
   <div class="quick-search suggest" :class="{ 'no-button': hideButton }">
     <input
-      :value="modelValue"
+      v-model="inputValue"
       type="search"
-      data-search-input="fallback"
+      :data-search-input="primary ? 'primary' : 'fallback'"
       :placeholder="placeholder"
       :aria-label="ariaLabel"
-      role="combobox"
-      aria-autocomplete="list"
-      :aria-expanded="open ? 'true' : 'false'"
-      aria-controls="suggest-list"
-      :aria-activedescendant="active >= 0 ? `suggest-item-${active}` : undefined"
+      :role="suggestKind === 'none' ? undefined : 'combobox'"
+      :aria-autocomplete="suggestKind === 'none' ? undefined : 'list'"
+      :aria-expanded="suggestKind === 'none' ? undefined : open"
+      :aria-controls="open ? listId : undefined"
+      :aria-activedescendant="open && active >= 0 ? `${listId}-${active}` : undefined"
       autocomplete="off"
-      @input="onInput"
       @keydown.down.prevent="move(1)"
       @keydown.up.prevent="move(-1)"
       @keydown.enter.prevent="onSubmit"
-      @keydown.esc.prevent="close"
+      @keydown.esc.prevent="dismiss"
       @focus="reopen"
       @click="reopen"
       @blur="onBlur"
     />
-    <button v-if="!hideButton" type="button" @click="onSubmit()">检索</button>
+    <button v-if="!hideButton" type="button" aria-label="检索" @click="onSubmit()">
+      <CnIcon name="search" />
+    </button>
 
-    <ul v-if="open" id="suggest-list" class="suggest-list" role="listbox">
+    <ul v-if="open" :id="listId" class="suggest-list" role="listbox">
       <li v-if="loading && items.length === 0" class="suggest-hint">正在检索建议…</li>
       <template v-else>
         <li
           v-for="(item, index) in items"
-          :id="`suggest-item-${index}`"
+          :id="`${listId}-${index}`"
           :key="`${item.kind}-${item.id}`"
           class="suggest-item"
           :class="{ active: index === active, scholar: item.kind === 'scholar' }"
           role="option"
           :aria-selected="index === active ? 'true' : 'false'"
-          @mousedown.prevent="choose(index)"
+          @pointerdown.prevent
+          @click="choose(index)"
           @mouseenter="active = index"
         >
           <span class="suggest-label">{{ item.label }}</span>

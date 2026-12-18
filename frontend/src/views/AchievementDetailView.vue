@@ -27,6 +27,7 @@ import { useCitation } from '@/composables/useCitation'
 import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 import AuthorList, { type AuthorItem } from '@/components/AuthorList.vue'
+import CnIcon from '@/components/CnIcon.vue'
 import CitationCopyModal from '@/components/CitationCopyModal.vue'
 import CitationNetworkPanel from '@/components/CitationNetworkPanel.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
@@ -580,10 +581,10 @@ watch(
   <div>
     <!-- 顶部统一返回面包屑 -->
     <div class="cn-breadcrumb">
-      <button type="button" class="cn-btn-tonal small" @click="goBack">← 返回上一页</button>
+      <button type="button" class="cn-btn-tonal small" @click="goBack"><CnIcon name="chevron-left" :size="15" />返回上一页</button>
       <span class="faint">/</span>
       <RouterLink :to="indexedMode ? '/indexed' : '/search'" class="small">
-        {{ indexedMode ? '500 万索引库' : '四类成果检索' }}
+        {{ indexedMode ? '论文索引' : '成果检索' }}
       </RouterLink>
       <span class="faint">/</span>
       <span class="tiny mono dim">{{ id }}</span>
@@ -596,7 +597,7 @@ watch(
         :error="indexedError"
         :error-code="indexedErrorCode"
         :empty="!indexedLoading && !indexedError && !indexedWork"
-        empty-text="未在 500 万 Kùzu 索引中找到该论文，请核对成果 ID 或数据口径。"
+        empty-text="当前索引中没有找到这篇论文，请核对成果 ID 或数据口径。"
       >
         <template v-if="indexedWork">
           <h1 class="cn-detail-title" data-testid="unified-paper-title">
@@ -615,7 +616,7 @@ watch(
             来源未提供规范作者列表。
           </div>
 
-          <div class="result-meta" style="margin-bottom: 14px">
+          <div class="result-meta cn-paper-meta">
             <NatureBadge :nature="indexedWork.dataNature as 'REAL' | 'SIMULATED' | 'MIXED' | 'ALL'" />
             <span class="cn-badge">{{ indexedWork.type }}</span>
             <span v-if="indexedYear" class="cn-badge mono">{{ indexedYear }} 年</span>
@@ -643,7 +644,7 @@ watch(
               target="_blank"
               rel="noopener noreferrer"
             >
-              阅读开放全文 ↗
+              阅读开放全文 <CnIcon name="external" :size="14" />
             </a>
             <a
               v-if="indexedSource"
@@ -653,7 +654,7 @@ watch(
               rel="noopener noreferrer"
               data-testid="source-paper-link"
             >
-              访问 {{ indexedSource.name }} 原文页 ↗
+              访问 {{ indexedSource.name }} 原文页 <CnIcon name="external" :size="14" />
             </a>
             <a
               class="cn-btn-tonal"
@@ -661,7 +662,7 @@ watch(
               target="_blank"
               rel="noopener noreferrer"
             >
-              Google Scholar 查找原文 ↗
+              Google Scholar 查找原文 <CnIcon name="external" :size="14" />
             </a>
             <button
               type="button"
@@ -669,10 +670,10 @@ watch(
               data-testid="open-citation-modal-btn"
               @click="citeModalOpen = true"
             >
-              一键引用导出（BibTeX / APA）
+              <CnIcon name="quote" :size="15" /> 导出引用
             </button>
             <button type="button" class="cn-btn-tonal" @click="copyPaperId(indexedWork.id)">
-              {{ idCopied ? '已复制 ID ✓' : '复制 ID' }}
+              <CnIcon v-if="idCopied" name="check" :size="14" />{{ idCopied ? "已复制 ID" : "复制 ID" }}
             </button>
           </div>
 
@@ -680,7 +681,7 @@ watch(
           <div class="cn-panel">
             <div class="panel-head">
               <h2>摘要</h2>
-              <span class="tiny faint">Kùzu 500 万只读快照元数据</span>
+              <span class="tiny faint">论文索引元数据</span>
             </div>
             <div class="panel-body">
               <p v-if="indexedWork.abstractText" class="cn-abstract-text" data-testid="paper-abstract">
@@ -694,7 +695,7 @@ watch(
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {{ indexedSource.name }} 原文页 ↗
+                  {{ indexedSource.name }} 原文页 <CnIcon name="external" :size="14" />
                 </a>
                 查看出版商摘要与全文下载入口。
               </p>
@@ -718,7 +719,7 @@ watch(
                       rel="noopener noreferrer"
                       class="mono"
                     >
-                      {{ indexedWork.fullTextUrl }} ↗
+                      {{ indexedWork.fullTextUrl }} <CnIcon name="external" :size="14" />
                     </a>
                     <span v-else class="faint">
                       来源未提供带开放许可的直链 PDF（请通过权威来源页查看出版商原文）
@@ -733,7 +734,7 @@ watch(
                       rel="noopener noreferrer"
                       class="mono"
                     >
-                      {{ indexedSource.url }} ↗
+                      {{ indexedSource.url }} <CnIcon name="external" :size="14" />
                     </a>
                     <span v-else class="faint">未提供外部来源链接</span>
                   </dd>
@@ -861,7 +862,7 @@ watch(
                             rel="noopener noreferrer"
                             class="tiny"
                           >
-                            {{ deriveSourceLink(node.id)!.name }} ↗
+                            {{ deriveSourceLink(node.id)!.name }} <CnIcon name="external" :size="14" />
                           </a>
                           <span v-else class="tiny faint">—</span>
                         </td>
@@ -908,10 +909,11 @@ watch(
              放在页面底部等于让「已撤稿」变成需要滚动才发现的附注。 -->
         <div
           v-if="integrity && (integrity.activeCount > 0 || integrity.historyCount > 0)"
-          :class="`notice ${integrityTone}`"
-          style="margin-bottom: 14px"
+          class="notice cn-integrity-card"
+          :class="integrityTone"
         >
-          <div style="display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap">
+          <div class="cn-integrity-heading">
+            <CnIcon name="alert" />
             <strong>{{ integrity.label }}</strong>
             <span class="tiny">{{ integrity.description }}</span>
           </div>
@@ -961,7 +963,7 @@ watch(
           <strong>未计入上面的署名行</strong>（见下方「参与关系」）。
         </div>
 
-        <div class="result-source" style="margin-bottom: 12px">
+        <div class="result-source cn-paper-meta">
           {{ subtitleText }}
           ·
           <template v-if="detail.data.value.publicationYear">
@@ -970,7 +972,7 @@ watch(
           <template v-else>年份未知（来源未提供）</template>
         </div>
 
-        <div class="result-meta" style="margin-bottom: 14px">
+        <div class="result-meta cn-paper-meta">
           <NatureBadge :nature="detail.data.value.dataNature" />
           <span class="badge neutral">{{ typeLabel }}</span>
           <span class="badge ok">{{ detail.data.value.effectiveStatus }}</span>
@@ -987,7 +989,7 @@ watch(
             target="_blank"
             rel="noopener noreferrer"
           >
-            阅读开放全文 ↗
+            阅读开放全文 <CnIcon name="external" :size="14" />
           </a>
           <a
             v-if="doiUrl"
@@ -996,7 +998,7 @@ watch(
             target="_blank"
             rel="noopener noreferrer"
           >
-            DOI 原文 ↗
+            DOI 原文 <CnIcon name="external" :size="14" />
           </a>
           <a
             v-if="primaryExternalSource?.externalUrl"
@@ -1005,7 +1007,7 @@ watch(
             target="_blank"
             rel="noopener noreferrer"
           >
-            访问 {{ primaryExternalSource.displayName || primaryExternalSource.sourceCode }} 原文页 ↗
+            访问 {{ primaryExternalSource.displayName || primaryExternalSource.sourceCode }} 原文页 <CnIcon name="external" :size="14" />
           </a>
           <a
             class="cn-btn-tonal"
@@ -1013,8 +1015,11 @@ watch(
             target="_blank"
             rel="noopener noreferrer"
           >
-            Google Scholar 查找原文 ↗
+            Google Scholar 查找原文 <CnIcon name="external" :size="14" />
           </a>
+          <button type="button" class="cn-btn-outline" @click="citeModalOpen = true">
+            <CnIcon name="quote" :size="15" />导出引用
+          </button>
         </div>
 
         <div class="grid cols-2">
@@ -1357,71 +1362,63 @@ watch(
         </div>
 
 
-        <div class="panel">
-          <div class="panel-head">
-            <h2>引用这条记录</h2>
-            <span class="tiny faint">
-              导出用的是本平台整理后的元数据，不是出版方页面的权威引用
-            </span>
-          </div>
-          <div class="panel-body">
-            <p v-if="citation.loading.value" class="tiny faint">正在生成引用文本…</p>
-            <p v-else-if="citation.error.value" class="tiny warn-text">
-              引用文本暂时无法生成（{{ citation.error.value }}）。这不影响本页其它内容。
+        <CitationCopyModal :open="citeModalOpen" @close="citeModalOpen = false">
+          <p v-if="citation.loading.value" class="tiny faint">正在生成引用文本…</p>
+          <p v-else-if="citation.error.value" class="tiny warn-text">
+            引用文本暂时无法生成（{{ citation.error.value }}）。这不影响本页其它内容。
+          </p>
+          <template v-else-if="citation.active.value">
+            <div class="btn-row" role="tablist" aria-label="引用格式">
+              <button
+                v-for="format in citation.bundle.value?.formats ?? []"
+                :key="format.code"
+                class="btn"
+                :class="{ primary: format.code === citation.selectedCode.value }"
+                role="tab"
+                :aria-selected="format.code === citation.selectedCode.value"
+                @click="citation.selectedCode.value = format.code"
+              >
+                {{ format.label }}
+              </button>
+              <span style="flex: 1"></span>
+              <button class="btn no-print" @click="citation.copy()">复制</button>
+              <a
+                class="btn no-print"
+                :href="downloadHref(citation.active.value.downloadUrl)"
+                :download="citation.active.value.fileName"
+              >
+                下载 {{ citation.active.value.fileName }}
+              </a>
+            </div>
+
+            <p class="tiny dim" style="margin: 10px 0 0">{{ citation.usageHint.value }}</p>
+
+            <pre class="pre" style="margin-top: 10px" aria-live="polite">{{ citation.active.value.text }}</pre>
+
+            <p v-if="citation.copied.value" class="tiny" style="margin: 6px 0 0">
+              {{ citation.copied.value }}
             </p>
-            <template v-else-if="citation.active.value">
-              <div class="btn-row" role="tablist" aria-label="引用格式">
-                <button
-                  v-for="format in citation.bundle.value?.formats ?? []"
-                  :key="format.code"
-                  class="btn"
-                  :class="{ primary: format.code === citation.selectedCode.value }"
-                  role="tab"
-                  :aria-selected="format.code === citation.selectedCode.value"
-                  @click="citation.selectedCode.value = format.code"
-                >
-                  {{ format.label }}
-                </button>
-                <span style="flex: 1"></span>
-                <button class="btn no-print" @click="citation.copy()">复制</button>
-                <a
-                  class="btn no-print"
-                  :href="downloadHref(citation.active.value.downloadUrl)"
-                  :download="citation.active.value.fileName"
-                >
-                  下载 {{ citation.active.value.fileName }}
-                </a>
-              </div>
 
-              <p class="tiny dim" style="margin: 10px 0 0">{{ citation.usageHint.value }}</p>
+            <!-- 告警必须与文本同屏：读者复制走的是一段可能缺项的文字，缺项说明留在另一个
+                 折叠区里等于没有说明。 -->
+            <ul v-if="citation.warnings.value.length" class="warn-list">
+              <li
+                v-for="warning in citation.warnings.value"
+                :key="warning.code"
+                :class="`warn-item ${warningTone(warning.code)}`"
+              >
+                {{ warning.message }}
+              </li>
+            </ul>
 
-              <pre class="pre" style="margin-top: 10px" aria-live="polite">{{ citation.active.value.text }}</pre>
-
-              <p v-if="citation.copied.value" class="tiny" style="margin: 6px 0 0">
-                {{ citation.copied.value }}
-              </p>
-
-              <!-- 告警必须与文本同屏：读者复制走的是一段可能缺项的文字，缺项说明留在另一个
-                   折叠区里等于没有说明。 -->
-              <ul v-if="citation.warnings.value.length" class="warn-list">
-                <li
-                  v-for="warning in citation.warnings.value"
-                  :key="warning.code"
-                  :class="`warn-item ${warningTone(warning.code)}`"
-                >
-                  {{ warning.message }}
-                </li>
-              </ul>
-
-              <p class="tiny faint" style="margin: 10px 0 0">
-                引用键 {{ citation.bundle.value?.citeKey }}，由 {{ citation.bundle.value?.provenance }}
-                于 {{ citation.bundle.value?.exportedOn }} 依已登记元数据生成。
-              </p>
-              <p class="tiny faint" style="margin: 6px 0 0">{{ citation.bundle.value?.note }}</p>
-            </template>
-            <p v-else class="tiny faint">本条记录暂未生成可用的引用格式。</p>
-          </div>
-        </div>
+            <p class="tiny faint" style="margin: 10px 0 0">
+              引用键 {{ citation.bundle.value?.citeKey }}，由 {{ citation.bundle.value?.provenance }}
+              于 {{ citation.bundle.value?.exportedOn }} 依已登记元数据生成。
+            </p>
+            <p class="tiny faint" style="margin: 6px 0 0">{{ citation.bundle.value?.note }}</p>
+          </template>
+          <p v-else class="tiny faint">本条记录暂未生成可用的引用格式。</p>
+        </CitationCopyModal>
 
         <!-- 公众纠错（FR02 / FR16 的闭环）。入口对匿名访客开放：发现写错的往往是站外读者，
              要求先注册才能说「这条错了」等于把反馈渠道关掉。 -->
@@ -1500,3 +1497,23 @@ watch(
     </AsyncBlock>
   </div>
 </template>
+
+<style scoped>
+.cn-paper-meta {
+  margin-bottom: 14px;
+}
+
+.cn-integrity-card {
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 12px;
+}
+
+.cn-integrity-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+</style>

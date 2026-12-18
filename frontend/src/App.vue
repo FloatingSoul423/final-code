@@ -1,12 +1,4 @@
 <script setup lang="ts">
-/**
- * 应用外壳（严格遵循 DESIGN.md §4 布局骨架）：
- *
- * - 桌面端左侧固定窄导航栏（232px，可折叠为 64px 精简导轨），按「发现 / 学者工作台 / 治理与运维」三组组织；
- * - 中/窄屏（<= 960px）优雅降级为侧滑抽屉，支持遮罩点击与 Esc 关闭并恢复触发焦点；
- * - 顶部精简工具栏保留常驻检索框（按 `/` 快捷聚焦）、数据性质口径选择器与账号状态；
- * - 口径告警条与水位底栏常驻且克制，不抢正文注意力。
- */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
@@ -15,6 +7,7 @@ import { notificationApi, queryApi } from '@/api'
 import type { DataNature } from '@/api/types'
 import { useKeyboardWorkspace } from '@/composables/useKeyboardWorkspace'
 import NatureBadge from '@/components/NatureBadge.vue'
+import CnIcon from '@/components/CnIcon.vue'
 import SearchSuggest from '@/components/SearchSuggest.vue'
 
 const session = useSessionStore()
@@ -24,15 +17,27 @@ const router = useRouter()
 
 const mainEl = ref<HTMLElement | null>(null)
 const menuBtn = ref<HTMLButtonElement | null>(null)
+const mobileCloseBtn = ref<HTMLButtonElement | null>(null)
 const sidebarCollapsed = ref(false)
 const mobileNavOpen = ref(false)
+const governanceOpen = ref(false)
+const statusPanel = ref<HTMLDetailsElement | null>(null)
+const statusToggle = ref<HTMLElement | null>(null)
+const usePageSearch = computed(() => route.name === 'home' || route.name === 'search')
+const viewKey = computed(() => route.name === 'search' ? 'search' : route.fullPath)
 
 function focusMain() {
   mainEl.value?.focus()
 }
 
-function toggleMobileNav() {
-  mobileNavOpen.value = !mobileNavOpen.value
+async function toggleMobileNav() {
+  if (mobileNavOpen.value) {
+    await closeMobileNav()
+    return
+  }
+  mobileNavOpen.value = true
+  await nextTick()
+  mobileCloseBtn.value?.focus()
 }
 
 async function closeMobileNav(restoreFocus = true) {
@@ -57,6 +62,7 @@ const serving = ref<boolean | null>(null)
 const servingDetail = ref('')
 const coreRevision = ref<number | null>(null)
 const publishedRevision = ref<number | null>(null)
+let consistencyRequest = 0
 
 const natureOptions: { value: DataNature; label: string }[] = [
   { value: 'REAL', label: '真实公开口径' },
@@ -66,8 +72,10 @@ const natureOptions: { value: DataNature; label: string }[] = [
 ]
 
 async function loadConsistency() {
+  const request = ++consistencyRequest
   try {
     const view = await queryApi.consistency()
+    if (request !== consistencyRequest) return
     serving.value = view.serving
     coreRevision.value = view.coreCatalogRevision ?? null
     publishedRevision.value = view.publishedRevision
@@ -75,9 +83,16 @@ async function loadConsistency() {
       ? `检测到修订空洞：${view.revisionGap.detail}`
       : ''
   } catch {
+    if (request !== consistencyRequest) return
     serving.value = null
+    coreRevision.value = null
+    publishedRevision.value = null
     servingDetail.value = '无法读取一致性状态：查询服务不可达或正在启动。'
   }
+}
+
+function refreshStatus(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) void loadConsistency()
 }
 
 async function onScopeChange(event: Event) {
@@ -103,7 +118,12 @@ function logout() {
   session.logout().then(() => router.push({ name: 'home' }))
 }
 
-const showScopeStrip = computed(() => scope.isDemo || serving.value === false || serving.value === null)
+const scopeLabel = computed(() => natureOptions.find((option) => option.value === scope.nature)?.label)
+const statusLabel = computed(() => {
+  if (serving.value === false) return '视图更新中'
+  if (serving.value === null) return '水位未知'
+  return '水位正常'
+})
 
 const unreadNotifications = ref<number | null>(null)
 let pollTimer: number | null = null
@@ -122,6 +142,11 @@ async function pollUnread() {
 
 useKeyboardWorkspace({
   onEscape() {
+    if (statusPanel.value?.open) {
+      statusPanel.value.open = false
+      statusToggle.value?.focus()
+      return true
+    }
     if (mobileNavOpen.value) {
       closeMobileNav(true)
       return true
@@ -154,7 +179,7 @@ onUnmounted(() => {
     ></div>
 
     <!-- 左侧窄导航栏（DESIGN.md §4） -->
-    <aside class="cn-sidebar" aria-label="主导航">
+    <aside id="cn-main-navigation" class="cn-sidebar" aria-label="主导航">
       <div class="cn-sidebar-brand">
         <RouterLink class="brand" to="/">
           <span class="brand-mark">Cognita<em>Nexus</em></span>
@@ -167,15 +192,16 @@ onUnmounted(() => {
           :title="sidebarCollapsed ? '展开侧边导航' : '折叠侧边导航'"
           @click="sidebarCollapsed = !sidebarCollapsed"
         >
-          {{ sidebarCollapsed ? '»' : '«' }}
+          <CnIcon :name="sidebarCollapsed ? 'chevron-right' : 'chevron-left'" />
         </button>
         <button
+          ref="mobileCloseBtn"
           type="button"
           class="cn-mobile-close"
           aria-label="关闭导航抽屉"
           @click="closeMobileNav(true)"
         >
-          ✕
+          <CnIcon name="close" />
         </button>
       </div>
 
@@ -183,27 +209,23 @@ onUnmounted(() => {
         <div class="cn-nav-group">
           <div class="cn-nav-group-label">发现</div>
           <RouterLink to="/" exact-active-class="router-link-active" title="总览">
-            <span class="cn-nav-glyph" aria-hidden="true">◎</span>
+            <CnIcon name="home" />
             <span class="cn-nav-text">总览</span>
           </RouterLink>
-          <RouterLink to="/indexed" title="500万索引库">
-            <span class="cn-nav-glyph" aria-hidden="true">❖</span>
-            <span class="cn-nav-text">500万索引库</span>
-          </RouterLink>
           <RouterLink to="/search" title="成果检索">
-            <span class="cn-nav-glyph" aria-hidden="true">⌕</span>
+            <CnIcon name="search" />
             <span class="cn-nav-text">成果检索</span>
           </RouterLink>
           <RouterLink to="/hotspots" title="关键词热点">
-            <span class="cn-nav-glyph" aria-hidden="true">◈</span>
+            <CnIcon name="trend" />
             <span class="cn-nav-text">关键词热点</span>
           </RouterLink>
           <RouterLink to="/organizations" title="机构清单">
-            <span class="cn-nav-glyph" aria-hidden="true">▤</span>
+            <CnIcon name="building" />
             <span class="cn-nav-text">机构</span>
           </RouterLink>
           <RouterLink to="/network" title="合作网络">
-            <span class="cn-nav-glyph" aria-hidden="true">☍</span>
+            <CnIcon name="network" />
             <span class="cn-nav-text">合作网络</span>
           </RouterLink>
         </div>
@@ -212,85 +234,99 @@ onUnmounted(() => {
           <div class="cn-nav-group-label">学者工作台</div>
           <template v-if="session.authenticated">
             <RouterLink to="/portal" title="我的门户">
-              <span class="cn-nav-glyph" aria-hidden="true">◉</span>
+              <CnIcon name="user" />
               <span class="cn-nav-text">我的门户</span>
             </RouterLink>
             <RouterLink to="/portal/contributions" title="我的成果">
-              <span class="cn-nav-glyph" aria-hidden="true">▤</span>
+              <CnIcon name="file" />
               <span class="cn-nav-text">我的成果</span>
             </RouterLink>
             <RouterLink to="/portal/submissions" title="提交成果">
-              <span class="cn-nav-glyph" aria-hidden="true">＋</span>
+              <CnIcon name="plus" />
               <span class="cn-nav-text">提交成果</span>
             </RouterLink>
             <RouterLink to="/favorites" title="我的收藏">
-              <span class="cn-nav-glyph" aria-hidden="true">☆</span>
+              <CnIcon name="star" />
               <span class="cn-nav-text">我的收藏</span>
             </RouterLink>
             <RouterLink class="notif-link" to="/notifications" title="站内通知">
-              <span class="cn-nav-glyph" aria-hidden="true">◔</span>
+              <CnIcon name="bell" />
               <span class="cn-nav-text">通知</span>
               <span v-if="unreadNotifications !== null && unreadNotifications > 0" class="notif-badge">
                 {{ unreadNotifications > 99 ? '99+' : unreadNotifications }}
               </span>
             </RouterLink>
             <RouterLink to="/portal/account" title="账号设置">
-              <span class="cn-nav-glyph" aria-hidden="true">⚙</span>
+              <CnIcon name="settings" />
               <span class="cn-nav-text">账号设置</span>
             </RouterLink>
           </template>
           <template v-else>
             <RouterLink to="/login" title="登录学者工作台">
-              <span class="cn-nav-glyph" aria-hidden="true">→</span>
+              <CnIcon name="login" />
               <span class="cn-nav-text">登录 / 认领门户</span>
             </RouterLink>
           </template>
         </div>
 
         <div class="cn-nav-group">
-          <div class="cn-nav-group-label">治理与运维</div>
-          <RouterLink to="/ops" title="一致性与投递">
-            <span class="cn-nav-glyph" aria-hidden="true">≡</span>
-            <span class="cn-nav-text">一致性与投递</span>
-          </RouterLink>
-          <template v-if="session.authenticated">
-            <RouterLink to="/todos" title="待办">
-              <span class="cn-nav-glyph" aria-hidden="true">☑</span>
-              <span class="cn-nav-text">待办</span>
+          <button
+            class="cn-nav-disclosure"
+            type="button"
+            aria-label="治理与运维"
+            title="治理与运维"
+            aria-controls="cn-governance-links"
+            :aria-expanded="governanceOpen"
+            @click="governanceOpen = !governanceOpen"
+          >
+            <CnIcon name="shield" />
+            <span class="cn-nav-text">治理与运维</span>
+            <CnIcon class="cn-disclosure-chevron" :name="governanceOpen ? 'chevron-down' : 'chevron-right'" :size="13" />
+          </button>
+          <div v-show="governanceOpen" id="cn-governance-links" class="cn-disclosure-links">
+            <RouterLink to="/ops" title="一致性与投递">
+              <CnIcon name="activity" />
+              <span class="cn-nav-text">一致性与投递</span>
             </RouterLink>
-            <RouterLink to="/review" title="审核工作台">
-              <span class="cn-nav-glyph" aria-hidden="true">✓</span>
-              <span class="cn-nav-text">审核工作台</span>
-            </RouterLink>
-            <RouterLink to="/review/relations" title="关系争议">
-              <span class="cn-nav-glyph" aria-hidden="true">⇄</span>
-              <span class="cn-nav-text">关系争议</span>
-            </RouterLink>
-            <RouterLink to="/governance" title="治理与去重">
-              <span class="cn-nav-glyph" aria-hidden="true">⚖</span>
-              <span class="cn-nav-text">治理与去重</span>
-            </RouterLink>
-            <RouterLink to="/governance/submissions" title="待审成果">
-              <span class="cn-nav-glyph" aria-hidden="true">◫</span>
-              <span class="cn-nav-text">待审成果</span>
-            </RouterLink>
-            <RouterLink to="/ingestion" title="采集任务">
-              <span class="cn-nav-glyph" aria-hidden="true">⇣</span>
-              <span class="cn-nav-text">采集任务</span>
-            </RouterLink>
-            <RouterLink to="/governance/citations" title="引用网络运维">
-              <span class="cn-nav-glyph" aria-hidden="true">❖</span>
-              <span class="cn-nav-text">引用网络</span>
-            </RouterLink>
-            <RouterLink to="/audit" title="审计日志">
-              <span class="cn-nav-glyph" aria-hidden="true">☰</span>
-              <span class="cn-nav-text">审计日志</span>
-            </RouterLink>
-            <RouterLink to="/announcements" title="系统公告">
-              <span class="cn-nav-glyph" aria-hidden="true">⚑</span>
-              <span class="cn-nav-text">系统公告</span>
-            </RouterLink>
-          </template>
+            <template v-if="session.authenticated">
+              <RouterLink to="/todos" title="待办">
+                <CnIcon name="list" />
+                <span class="cn-nav-text">待办</span>
+              </RouterLink>
+              <RouterLink to="/review" title="审核工作台">
+                <CnIcon name="check" />
+                <span class="cn-nav-text">审核工作台</span>
+              </RouterLink>
+              <RouterLink to="/review/relations" title="关系争议">
+                <CnIcon name="swap" />
+                <span class="cn-nav-text">关系争议</span>
+              </RouterLink>
+              <RouterLink to="/governance" title="治理与去重">
+                <CnIcon name="shield" />
+                <span class="cn-nav-text">治理与去重</span>
+              </RouterLink>
+              <RouterLink to="/governance/submissions" title="待审成果">
+                <CnIcon name="inbox" />
+                <span class="cn-nav-text">待审成果</span>
+              </RouterLink>
+              <RouterLink to="/ingestion" title="采集任务">
+                <CnIcon name="download" />
+                <span class="cn-nav-text">采集任务</span>
+              </RouterLink>
+              <RouterLink to="/governance/citations" title="引用网络运维">
+                <CnIcon name="quote" />
+                <span class="cn-nav-text">引用网络</span>
+              </RouterLink>
+              <RouterLink to="/audit" title="审计日志">
+                <CnIcon name="file" />
+                <span class="cn-nav-text">审计日志</span>
+              </RouterLink>
+              <RouterLink to="/announcements" title="系统公告">
+                <CnIcon name="flag" />
+                <span class="cn-nav-text">系统公告</span>
+              </RouterLink>
+            </template>
+          </div>
         </div>
       </nav>
     </aside>
@@ -306,35 +342,49 @@ onUnmounted(() => {
             aria-label="打开主导航抽屉"
             :aria-expanded="mobileNavOpen"
             data-testid="mobile-nav-btn"
+            aria-controls="cn-main-navigation"
             @click="toggleMobileNav"
           >
-            ☰
+            <CnIcon name="menu" />
           </button>
 
           <SearchSuggest
+            v-if="!usePageSearch"
             v-model="quickKeyword"
             :data-nature="scope.nature"
             aria-label="全局快速检索成果"
-            placeholder="按题名、作者、摘要或 DOI 快速检索（按 / 聚焦）"
+            placeholder="搜索题名、作者或 DOI"
             @submit="quickSearch"
             @pick="onPickSuggestion"
           />
 
           <div class="topbar-right">
-            <label class="tiny faint nowrap" for="scope-select">口径</label>
-            <select
-              id="scope-select"
-              :value="scope.nature"
-              class="cn-scope-select"
-              @change="onScopeChange"
-            >
-              <option v-for="option in natureOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
+            <details ref="statusPanel" class="cn-status" @toggle="refreshStatus">
+              <summary ref="statusToggle" class="cn-status-trigger">
+                <span class="cn-status-dot" :class="{ 'is-ready': serving === true, 'is-watch': serving === false }"></span>
+                <span class="cn-status-scope">{{ scopeLabel }}</span>
+                <span class="cn-status-text" role="status">{{ statusLabel }}</span>
+                <CnIcon name="chevron-down" :size="13" />
+              </summary>
+              <div class="cn-status-panel">
+                <label for="scope-select">数据口径</label>
+                <select id="scope-select" :value="scope.nature" @change="onScopeChange">
+                  <option v-for="option in natureOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}
+                  </option>
+                </select>
+                <p v-if="scope.nature !== 'REAL'">当前口径可能包含模拟数据，请按所选口径解读统计。</p>
+                <p v-if="serving === false">{{ servingDetail || '本地视图落后于权威要求，请稍后重试。' }}</p>
+                <p v-else-if="serving === null">{{ servingDetail || '正在读取一致性状态。' }}</p>
+                <dl class="cn-status-revisions">
+                  <dt>已发布修订</dt><dd>{{ publishedRevision ?? '未知' }}</dd>
+                  <dt>权威修订</dt><dd>{{ coreRevision ?? '未知' }}</dd>
+                </dl>
+              </div>
+            </details>
 
             <template v-if="session.authenticated">
-              <span class="small dim nowrap">{{ session.session?.displayName }}</span>
+              <span class="small dim nowrap cn-session-name">{{ session.session?.displayName }}</span>
               <button class="cn-btn-outline small" @click="logout">退出</button>
             </template>
             <template v-else>
@@ -352,21 +402,14 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="showScopeStrip" class="scope-strip">
-        <div v-if="scope.isDemo" class="strip demo">
-          <strong>当前为演示口径（不限数据性质）。</strong>
-          本页数字包含模拟与混合数据，只能用于演示与容量验证，
-          <strong>不得作为平台真实收录口径引用</strong>。切回「真实公开口径」可查看仅含真实公开元数据的统计。
-        </div>
-        <div v-if="serving === false" class="strip danger">
-          <strong>公开视图正在更新，当前查询结果可能不可用。</strong>
-          {{ servingDetail || '本地已发布水位落后于权威要求，请稍后重试。' }}
-        </div>
-        <div v-else-if="serving === null" class="strip warn">{{ servingDetail }}</div>
-      </div>
-
-      <main id="main-content" ref="mainEl" class="page" tabindex="-1">
-        <RouterView :key="route.fullPath" />
+      <main
+        id="main-content"
+        ref="mainEl"
+        class="page"
+        :class="{ 'cn-reading-page': route.meta.publicDiscovery }"
+        tabindex="-1"
+      >
+        <RouterView :key="viewKey" />
       </main>
 
       <footer class="footer">

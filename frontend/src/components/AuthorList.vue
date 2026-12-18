@@ -5,7 +5,8 @@
  * 面向 50+ 甚至 200+ 作者的大型合作论文（高能物理/生物医学）：默认只展开前 `defaultVisible` 位，
  * 避免撑爆版面与视觉扫描线；提供带 `aria-expanded` 的展开/收起按钮与截断总量说明。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
+import CnIcon from './CnIcon.vue'
 
 export interface AuthorItem {
   id: string
@@ -35,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const expanded = ref(false)
+const authorListId = `cn-authors-${useId()}`
 
 const effectiveTotal = computed(() =>
   typeof props.totalCount === 'number' && props.totalCount >= props.authors.length
@@ -55,7 +57,7 @@ const visibleAuthors = computed(() =>
   <div class="cn-author-list" data-testid="author-list">
     <div v-if="authors.length === 0" class="tiny faint">{{ emptyText }}</div>
     <template v-else>
-      <div class="cn-author-chips">
+      <div :id="authorListId" class="cn-author-chips">
         <template v-for="author in visibleAuthors" :key="author.id + ':' + author.label">
           <RouterLink
             v-if="author.to"
@@ -87,9 +89,11 @@ const visibleAuthors = computed(() =>
           type="button"
           class="cn-btn-tonal small"
           :aria-expanded="expanded"
+          :aria-controls="authorListId"
           data-testid="author-list-toggle"
           @click="expanded = !expanded"
         >
+          <CnIcon :name="expanded ? 'chevron-left' : 'chevron-down'" :size="13" />
           {{
             expanded
               ? `收起作者列表（保留前 ${defaultVisible} 位）`

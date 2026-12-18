@@ -141,12 +141,12 @@ function detailLink(work: CitedWorkView): string {
 <style scoped>
 .net-kpi {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 10px;
 }
 .kpi {
-  border: 1px solid var(--line, #e3e6ea);
-  border-radius: 8px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 12px;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -155,6 +155,7 @@ function detailLink(work: CitedWorkView): string {
 .kpi-value {
   font-size: 22px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .kpi-label {
   font-size: 12px;
@@ -162,7 +163,7 @@ function detailLink(work: CitedWorkView): string {
 }
 .net-columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 16px;
   margin-top: 16px;
 }
@@ -181,5 +182,6 @@ function detailLink(work: CitedWorkView): string {
 .net-list li {
   font-size: 13px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 </style>

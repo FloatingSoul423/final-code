@@ -3,7 +3,7 @@
  * Kùzu 500 万 / 亿级学术检索工作台（无右侧详情侧边栏，点击任意论文进入统一详情页 /achievements/:id）。
  *
  * - 检索条件与标签页状态自动同步至 URL，从论文详情页返回时完整保留结果与筛选；
- * - 每条检索结果直接提供「开放全文 ↗」「OpenAlex 原文页 ↗」与「统一论文详情页 →」；
+ * - 每条检索结果提供可用的开放全文链接、来源页和论文详情。
  * - 支持 BM25 游标检索、AD #3 在线语义向量检索、按 ID 直达详情页以及 500 万最短路径查询。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -17,9 +17,10 @@ import {
 } from '@/api'
 import type { PathResult } from '@/api/types'
 import { describeError } from '@/composables/useAsync'
-import { useKeyboardWorkspace } from '@/composables/useKeyboardWorkspace'
 import { useScopeStore } from '@/stores/scope'
 import AsyncBlock from '@/components/AsyncBlock.vue'
+import CnIcon from '@/components/CnIcon.vue'
+import SearchComposer from '@/components/SearchComposer.vue'
 import NatureBadge from '@/components/NatureBadge.vue'
 import YearTrend from '@/components/YearTrend.vue'
 
@@ -43,9 +44,8 @@ function initialTab(): WorkspaceTab {
 
 const activeTab = ref<WorkspaceTab>(initialTab())
 const showYearChart = ref(false)
-const filtersOpen = ref(
-  Boolean(route.query.yearFrom || route.query.yearTo || route.query.topic || route.query.organization),
-)
+const overviewOpen = ref(false)
+const filtersOpen = ref(Boolean(route.query.topic || route.query.organization))
 
 // ---------------------------------------------------------------------------
 // 1. Kùzu 索引概览
@@ -77,13 +77,13 @@ const yearRows = computed(() =>
 // ---------------------------------------------------------------------------
 // 2. BM25 游标检索（状态同步到 URL）
 // ---------------------------------------------------------------------------
-const keyword = ref(readStr(route.query.q, 'neural network'))
+const keyword = ref(activeTab.value === 'bm25' ? readStr(route.query.q) : '')
 const yearFrom = ref(readStr(route.query.yearFrom))
 const yearTo = ref(readStr(route.query.yearTo))
 const topic = ref(readStr(route.query.topic))
 const organization = ref(readStr(route.query.organization))
 const limit = ref(20)
-const manualWorkId = ref('OPENALEX:W2013873031')
+const manualWorkId = ref('')
 
 const searchLoading = ref(false)
 const searchError = ref('')
@@ -92,6 +92,7 @@ const searchElapsedMs = ref<number | null>(null)
 const pageData = ref<KuzuSearchPage | null>(null)
 const cursorStack = ref<(string | undefined)[]>([undefined])
 const pageNumber = ref(1)
+let appliedSearch: Parameters<typeof queryApi.indexedSearch>[0] | null = null
 
 const PRESET_KEYWORDS = [
   'neural network',
@@ -124,10 +125,16 @@ function deriveSourceUrl(workId: string, provided?: string | null): string | nul
   return null
 }
 
-function syncRouteQuery() {
-  const nextQuery: Record<string, string> = {}
+let selfNavigated = ''
+let searchSequence = 0
+let semanticSequence = 0
+let pathSequence = 0
+
+function syncRouteQuery(writeHistory = false) {
+  const nextQuery: Record<string, string> = { mode: 'indexed' }
   if (activeTab.value !== 'bm25') nextQuery.tab = activeTab.value
-  if (keyword.value.trim()) nextQuery.q = keyword.value.trim()
+  const query = activeTab.value === 'semantic' ? semanticQuery.value.trim() : keyword.value.trim()
+  if (query) nextQuery.q = query
   if (yearFrom.value.trim()) nextQuery.yearFrom = yearFrom.value.trim()
   if (yearTo.value.trim()) nextQuery.yearTo = yearTo.value.trim()
   if (topic.value.trim()) nextQuery.topic = topic.value.trim()
@@ -136,7 +143,12 @@ function syncRouteQuery() {
     if (pathFrom.value.trim()) nextQuery.from = pathFrom.value.trim()
     if (pathTo.value.trim()) nextQuery.to = pathTo.value.trim()
   }
-  router.replace({ path: '/indexed', query: nextQuery }).catch(() => {})
+  const target = { name: 'search', query: nextQuery }
+  const nextPath = router.resolve(target).fullPath
+  if (nextPath === route.fullPath) return
+  selfNavigated = nextPath
+  if (writeHistory) void router.push(target)
+  else void router.replace(target)
 }
 
 function jumpToWork() {
@@ -146,58 +158,72 @@ function jumpToWork() {
 }
 
 async function runSearch(cursor?: string, resetHistory = true) {
-  const q = keyword.value.trim()
-  if (!q) {
-    searchError.value = '请输入至少一个检索关键词（BM25 全文检索要求非空关键词）。'
+  const criteria = resetHistory
+    ? {
+        q: keyword.value.trim(),
+        dataNature: scope.nature,
+        yearFrom: yearFrom.value ? Number(yearFrom.value) : undefined,
+        yearTo: yearTo.value ? Number(yearTo.value) : undefined,
+        topic: topic.value.trim() || undefined,
+        organization: organization.value.trim() || undefined,
+        limit: limit.value,
+      }
+    : appliedSearch
+  if (!criteria?.q) {
+    searchError.value = '请输入全文检索关键词。'
     searchErrorCode.value = ''
-    return
+    return false
   }
-  syncRouteQuery()
+  if (criteria.yearFrom !== undefined && criteria.yearTo !== undefined && criteria.yearFrom > criteria.yearTo) {
+    searchError.value = '起始年份应早于或等于截止年份。'
+    searchErrorCode.value = ''
+    return false
+  }
+  if (resetHistory) syncRouteQuery()
+  const sequence = ++searchSequence
   searchLoading.value = true
   searchError.value = ''
   searchErrorCode.value = ''
   const t0 = performance.now()
   try {
-    const res = await queryApi.indexedSearch({
-      q,
-      dataNature: scope.nature,
-      yearFrom: yearFrom.value ? Number(yearFrom.value) : undefined,
-      yearTo: yearTo.value ? Number(yearTo.value) : undefined,
-      topic: topic.value.trim() || undefined,
-      organization: organization.value.trim() || undefined,
-      limit: limit.value,
-      cursor,
-    })
+    const res = await queryApi.indexedSearch({ ...criteria, cursor })
+    if (sequence !== searchSequence) return false
     pageData.value = res
     searchElapsedMs.value = Math.round(performance.now() - t0)
     if (resetHistory) {
+      appliedSearch = criteria
       cursorStack.value = [undefined]
       pageNumber.value = 1
     }
+    return true
   } catch (cause) {
+    if (sequence !== searchSequence) return false
     const described = describeError(cause)
     searchError.value = described.message
     searchErrorCode.value = described.code
-    pageData.value = null
+    if (resetHistory) pageData.value = null
+    return false
   } finally {
-    searchLoading.value = false
+    if (sequence === searchSequence) searchLoading.value = false
   }
 }
 
 async function nextPage() {
   const next = pageData.value?.nextCursor
   if (!next || searchLoading.value) return
-  cursorStack.value.push(next)
-  pageNumber.value += 1
-  await runSearch(next, false)
+  if (await runSearch(next, false)) {
+    cursorStack.value.push(next)
+    pageNumber.value += 1
+  }
 }
 
 async function prevPage() {
   if (pageNumber.value <= 1 || searchLoading.value) return
-  cursorStack.value.pop()
-  pageNumber.value -= 1
-  const prev = cursorStack.value[cursorStack.value.length - 1]
-  await runSearch(prev, false)
+  const previousCursor = cursorStack.value.at(-2)
+  if (await runSearch(previousCursor, false)) {
+    cursorStack.value.pop()
+    pageNumber.value -= 1
+  }
 }
 
 function pickPreset(word: string) {
@@ -212,7 +238,7 @@ function pickPreset(word: string) {
 const semanticStatus = ref<KuzuSemanticStatus | null>(null)
 const semanticStatusLoading = ref(false)
 const semanticStatusError = ref('')
-const semanticQuery = ref('deep learning for molecular graph representation')
+const semanticQuery = ref(activeTab.value === 'semantic' ? readStr(route.query.q) : '')
 const semanticLimit = ref(15)
 const semanticLoading = ref(false)
 const semanticError = ref('')
@@ -239,32 +265,37 @@ async function runSemanticSearch() {
     semanticError.value = '请输入自然语言问题或研究主题进行语义召回。'
     return
   }
+  syncRouteQuery()
+  const sequence = ++semanticSequence
   semanticLoading.value = true
   semanticError.value = ''
   semanticErrorCode.value = ''
   const t0 = performance.now()
   try {
-    semanticData.value = await queryApi.indexedSemanticSearch({
+    const result = await queryApi.indexedSemanticSearch({
       q,
       dataNature: scope.nature,
       limit: semanticLimit.value,
     })
+    if (sequence !== semanticSequence) return
+    semanticData.value = result
     semanticElapsedMs.value = Math.round(performance.now() - t0)
   } catch (cause) {
+    if (sequence !== semanticSequence) return
     const described = describeError(cause)
     semanticError.value = described.message
     semanticErrorCode.value = described.code
     semanticData.value = null
   } finally {
-    semanticLoading.value = false
+    if (sequence === semanticSequence) semanticLoading.value = false
   }
 }
 
 // ---------------------------------------------------------------------------
 // 4. 500 万学者合作最短路径
 // ---------------------------------------------------------------------------
-const pathFrom = ref(readStr(route.query.from, 'OA:A5074510607'))
-const pathTo = ref(readStr(route.query.to, 'OA:A5036667256'))
+const pathFrom = ref(readStr(route.query.from))
+const pathTo = ref(readStr(route.query.to))
 const pathLoading = ref(false)
 const pathError = ref('')
 const pathResult = ref<PathResult | null>(null)
@@ -276,120 +307,101 @@ async function runShortestPath() {
     return
   }
   syncRouteQuery()
+  const sequence = ++pathSequence
   pathLoading.value = true
   pathError.value = ''
   const t0 = performance.now()
   try {
-    pathResult.value = await queryApi.shortestPath({
+    const result = await queryApi.shortestPath({
       from: pathFrom.value.trim(),
       to: pathTo.value.trim(),
       dataNature: scope.nature,
     })
+    if (sequence !== pathSequence) return
+    pathResult.value = result
     pathElapsedMs.value = Math.round(performance.now() - t0)
   } catch (cause) {
+    if (sequence !== pathSequence) return
     pathError.value = describeError(cause).message
     pathResult.value = null
   } finally {
-    pathLoading.value = false
+    if (sequence === pathSequence) pathLoading.value = false
   }
 }
 
-useKeyboardWorkspace({})
+function loadActiveQuery() {
+  if (activeTab.value === 'bm25' && keyword.value.trim()) void runSearch()
+  if (activeTab.value === 'semantic' && semanticQuery.value.trim()) void runSemanticSearch()
+  if (activeTab.value === 'path' && pathFrom.value.trim() && pathTo.value.trim()) void runShortestPath()
+}
+
+function switchTab(tab: WorkspaceTab) {
+  if (tab === activeTab.value) return
+  activeTab.value = tab
+  syncRouteQuery(true)
+}
+
+function clearResults() {
+  searchSequence += 1
+  semanticSequence += 1
+  pathSequence += 1
+  pageData.value = null
+  semanticData.value = null
+  pathResult.value = null
+  searchLoading.value = semanticLoading.value = pathLoading.value = false
+  searchError.value = semanticError.value = pathError.value = ''
+  cursorStack.value = [undefined]
+  pageNumber.value = 1
+  appliedSearch = null
+}
+
+function toggleOverview(event: Event) {
+  overviewOpen.value = (event.currentTarget as HTMLDetailsElement).open
+  if (overviewOpen.value && !overview.value && !overviewLoading.value) void loadOverview()
+}
 
 onMounted(() => {
-  loadOverview()
   loadSemanticStatus()
-  if (activeTab.value === 'path' && route.query.from && route.query.to) {
-    runShortestPath()
-  } else {
-    runSearch(undefined, true)
-  }
+  loadActiveQuery()
 })
+
+watch(
+  () => route.fullPath,
+  (fullPath) => {
+    if (route.name !== 'search' || route.query.mode !== 'indexed') return
+    if (fullPath === selfNavigated) {
+      selfNavigated = ''
+      return
+    }
+    clearResults()
+    activeTab.value = initialTab()
+    if (activeTab.value === 'bm25') keyword.value = readStr(route.query.q)
+    if (activeTab.value === 'semantic') semanticQuery.value = readStr(route.query.q)
+    yearFrom.value = readStr(route.query.yearFrom)
+    yearTo.value = readStr(route.query.yearTo)
+    topic.value = readStr(route.query.topic)
+    organization.value = readStr(route.query.organization)
+    filtersOpen.value = Boolean(topic.value || organization.value)
+    pathFrom.value = readStr(route.query.from)
+    pathTo.value = readStr(route.query.to)
+    loadActiveQuery()
+  },
+)
 
 watch(
   () => scope.nature,
   () => {
-    loadOverview()
+    clearResults()
+    overview.value = null
+    if (overviewOpen.value) void loadOverview()
     loadSemanticStatus()
-    if (activeTab.value === 'bm25') runSearch(undefined, true)
+    loadActiveQuery()
   },
 )
 </script>
 
 <template>
   <div class="cn-indexed-page">
-    <div class="cn-workspace-head">
-      <div>
-        <h1>500 万 Kùzu 学术索引库</h1>
-        <p class="small dim" style="margin: 2px 0 0">
-          嵌入式列式图数据库与 BM25 / HNSW 读投影 · 点击任意论文进入统一展示页，查看完整摘要、原文链接、作者与多跳引文网络
-        </p>
-      </div>
-      <div class="cn-workspace-meta">
-        <NatureBadge :nature="scope.nature" />
-        <span v-if="overview" class="tiny mono faint">
-          {{ overview.generation }} · rev {{ overview.publishedRevision }}
-        </span>
-        <button
-          type="button"
-          class="cn-btn-outline small"
-          :aria-expanded="showYearChart"
-          @click="showYearChart = !showYearChart"
-        >
-          {{ showYearChart ? '收起年份图' : '年份分布图' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 紧凑 4 联指标带 -->
-    <div v-if="overviewError" class="notice warn tiny">{{ overviewError }}</div>
-    <div v-else class="grid cols-4 cn-kpi-strip">
-      <div class="metric">
-        <div class="metric-label">索引成果（Work）</div>
-        <div class="metric-value">
-          {{ overview ? overview.totalAchievements.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
-        </div>
-        <div class="metric-sub">真实公开去重论文</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">关联学者（Scholar）</div>
-        <div class="metric-value">
-          {{ overview ? overview.distinctScholars.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
-        </div>
-        <div class="metric-sub">规范作者实体节点</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">合格署名（Authored）</div>
-        <div class="metric-value">
-          {{ overview ? overview.qualifiedAuthorships.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
-        </div>
-        <div class="metric-sub">合作图与最短路径依据</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">站内引用（Cites）</div>
-        <div class="metric-value">
-          {{
-            overview && overview.inSiteCitations !== undefined
-              ? overview.inSiteCitations.toLocaleString()
-              : overviewLoading
-                ? '统计中…'
-                : '—'
-          }}
-        </div>
-        <div class="metric-sub">严格闭环有向引用边</div>
-      </div>
-    </div>
-
-    <div v-if="showYearChart && yearRows.length" class="cn-panel">
-      <div class="panel-head">
-        <h2>500 万索引库年份分布（近 50 个活跃年份）</h2>
-        <span class="tiny faint">实时聚合自 Kùzu Work 节点表（快照级只读缓存）</span>
-      </div>
-      <div class="panel-body">
-        <YearTrend :rows="yearRows" :unknown-amount="0" />
-      </div>
-    </div>
-
     <!-- 模式切换 + 按 ID 直达统一论文页 -->
     <div class="cn-mode-bar" role="tablist" aria-label="检索模式">
       <button
@@ -397,7 +409,7 @@ watch(
         role="tab"
         :aria-selected="activeTab === 'bm25'"
         :class="['cn-pill', { active: activeTab === 'bm25' }]"
-        @click="activeTab = 'bm25'; syncRouteQuery()"
+        @click="switchTab('bm25')"
       >
         BM25 全文检索
       </button>
@@ -406,7 +418,7 @@ watch(
         role="tab"
         :aria-selected="activeTab === 'semantic'"
         :class="['cn-pill', { active: activeTab === 'semantic' }]"
-        @click="activeTab = 'semantic'; syncRouteQuery()"
+        @click="switchTab('semantic')"
       >
         HNSW 语义检索
         <span v-if="semanticStatus" class="cn-pill-dot" :class="semanticStatus.available ? 'ok' : 'warn'"></span>
@@ -416,9 +428,9 @@ watch(
         role="tab"
         :aria-selected="activeTab === 'path'"
         :class="['cn-pill', { active: activeTab === 'path' }]"
-        @click="activeTab = 'path'; syncRouteQuery()"
+        @click="switchTab('path')"
       >
-        500 万最短路径
+        论文合作最短路径
       </button>
 
       <form class="cn-quick-id-form" @submit.prevent="jumpToWork">
@@ -433,30 +445,97 @@ watch(
       </form>
     </div>
 
-    <!-- TAB 1: BM25 游标检索（全宽清晰展示，无右侧边栏） -->
-    <div v-show="activeTab === 'bm25'" class="cn-panel">
-      <div class="panel-body">
-        <form class="cn-composer" @submit.prevent="runSearch(undefined, true)">
-          <input
-            v-model="keyword"
-            type="search"
-            data-search-input="primary"
-            aria-label="500万库 BM25 全文检索关键词"
-            placeholder="输入英文学术关键词（按 / 聚焦），例如 neural network / quantum / graph database"
-          />
-          <kbd class="cn-kbd" aria-hidden="true">/</kbd>
+    <details class="cn-indexed-summary" @toggle="toggleOverview">
+      <summary>论文索引概览</summary>
+      <div class="cn-indexed-summary-inner">
+        <div class="cn-workspace-meta">
+          <NatureBadge :nature="scope.nature" />
+          <span v-if="overview" class="tiny mono faint">
+            {{ overview.generation }} · rev {{ overview.publishedRevision }}
+          </span>
           <button
             type="button"
-            class="cn-btn-tonal small"
-            :aria-expanded="filtersOpen"
-            @click="filtersOpen = !filtersOpen"
+            class="cn-btn-outline small"
+            :aria-expanded="showYearChart"
+            @click="showYearChart = !showYearChart"
           >
-            筛选{{ yearFrom || yearTo || topic || organization ? ' ●' : '' }}
+            {{ showYearChart ? '收起年份图' : '年份分布图' }}
           </button>
-          <button class="cn-btn-primary" type="submit" :disabled="searchLoading">
-            {{ searchLoading ? '检索中…' : '检索' }}
-          </button>
-        </form>
+        </div>
+
+      <!-- 索引统计 -->
+      <div v-if="overviewError" class="notice warn tiny">{{ overviewError }}</div>
+      <div v-else class="grid cols-4 cn-kpi-strip">
+        <div class="metric">
+          <div class="metric-label">索引成果（Work）</div>
+          <div class="metric-value">
+            {{ overview ? overview.totalAchievements.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
+          </div>
+          <div class="metric-sub">公开去重论文</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">关联学者（Scholar）</div>
+          <div class="metric-value">
+            {{ overview ? overview.distinctScholars.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
+          </div>
+          <div class="metric-sub">规范作者实体节点</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">合格署名（Authored）</div>
+          <div class="metric-value">
+            {{ overview ? overview.qualifiedAuthorships.toLocaleString() : overviewLoading ? '统计中…' : '—' }}
+          </div>
+          <div class="metric-sub">合作图与最短路径依据</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">站内引用（Cites）</div>
+          <div class="metric-value">
+            {{
+              overview && overview.inSiteCitations !== undefined
+                ? overview.inSiteCitations.toLocaleString()
+                : overviewLoading
+                  ? '统计中…'
+                  : '—'
+            }}
+          </div>
+          <div class="metric-sub">严格闭环有向引用边</div>
+        </div>
+      </div>
+
+      <div v-if="showYearChart && yearRows.length" class="cn-panel">
+        <div class="panel-head">
+          <h2>索引年份分布（近 50 个活跃年份）</h2>
+          <span class="tiny faint">实时聚合自 Kùzu Work 节点表（快照级只读缓存）</span>
+        </div>
+        <div class="panel-body">
+          <YearTrend :rows="yearRows" :unknown-amount="0" />
+        </div>
+      </div>
+      </div>
+    </details>
+
+    <!-- TAB 1: BM25 游标检索（全宽清晰展示，无右侧边栏） -->
+    <div v-if="activeTab === 'bm25'" class="cn-panel">
+      <div class="panel-body">
+        <SearchComposer
+          v-model="keyword"
+          v-model:year-from="yearFrom"
+          v-model:year-to="yearTo"
+          mode="indexed"
+          :modes="[]"
+          :disabled="searchLoading"
+          placeholder="输入全文关键词，例如 neural network"
+          @submit="runSearch()"
+        >
+          <template #controls>
+            <button
+              type="button"
+              class="cn-pill"
+              :aria-expanded="filtersOpen"
+              @click="filtersOpen = !filtersOpen"
+            >高级筛选</button>
+          </template>
+        </SearchComposer>
 
         <div class="cn-preset-row">
           <span class="tiny faint">示例热词：</span>
@@ -472,14 +551,6 @@ watch(
         </div>
 
         <div v-if="filtersOpen" class="cn-filter-drawer">
-          <div class="field">
-            <label for="idx-y-from">起始年份</label>
-            <input id="idx-y-from" v-model="yearFrom" type="number" placeholder="如 2018" />
-          </div>
-          <div class="field">
-            <label for="idx-y-to">截止年份</label>
-            <input id="idx-y-to" v-model="yearTo" type="number" placeholder="如 2026" />
-          </div>
           <div class="field">
             <label for="idx-topic">主题精确筛选</label>
             <input id="idx-topic" v-model="topic" type="text" placeholder="如 Computer Science" />
@@ -502,8 +573,8 @@ watch(
           :loading="searchLoading"
           :error="searchError"
           :error-code="searchErrorCode"
-          :empty="!searchLoading && !searchError && (pageData?.items.length ?? 0) === 0"
-          empty-text="当前条件在 500 万 Kùzu 索引中未命中成果，请更换关键词或放宽筛选。"
+          :empty="Boolean(pageData && pageData.items.length === 0)"
+          empty-text="当前索引没有匹配的成果，请更换关键词或放宽筛选。"
         >
           <template v-if="pageData">
             <div class="cn-results-toolbar">
@@ -542,14 +613,14 @@ watch(
                     <span v-if="item.fullTextUrl" class="cn-badge cn-badge--ok">开放全文</span>
                   </div>
                   <div class="result-links" style="margin-top: 8px">
-                    <RouterLink :to="paperDetailLink(item.id)">查看完整详情与引文 →</RouterLink>
+                    <RouterLink :to="paperDetailLink(item.id)">查看详情与引文 <CnIcon name="arrow-right" :size="14" /></RouterLink>
                     <a
                       v-if="item.fullTextUrl"
                       :href="item.fullTextUrl"
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      阅读开放全文 ↗
+                      阅读开放全文 <CnIcon name="external" :size="14" />
                     </a>
                     <a
                       v-if="deriveSourceUrl(item.id, item.sourceUrl)"
@@ -557,7 +628,7 @@ watch(
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      {{ item.sourceName || 'OpenAlex' }} 原文页 ↗
+                      {{ item.sourceName || 'OpenAlex' }} 原文页 <CnIcon name="external" :size="14" />
                     </a>
                   </div>
                 </div>
@@ -574,9 +645,9 @@ watch(
     </div>
 
     <!-- TAB 2: AD #3 HNSW 语义向量检索 -->
-    <div v-show="activeTab === 'semantic'" class="cn-panel">
+    <div v-else-if="activeTab === 'semantic'" class="cn-panel">
       <div class="panel-head">
-        <h2>HNSW 向量语义检索（AD #3）</h2>
+        <h2>向量语义检索</h2>
         <button type="button" class="cn-btn-tonal small" :disabled="semanticStatusLoading" @click="loadSemanticStatus">
           刷新索引状态
         </button>
@@ -594,27 +665,28 @@ watch(
             快照向量表：{{
               semanticStatus.snapshotModel
                 ? `${semanticStatus.snapshotModel} (${semanticStatus.snapshotDimension}d, rev=${semanticStatus.snapshotRevision})`
-                : '未挂载（AICS 已完成 237.8 万篇 384d 向量编码，挂载含 EmbeddingMeta 的快照后立即可搜）'
+                : '未挂载'
             }}
           </div>
         </div>
 
-        <form class="cn-composer" @submit.prevent="runSemanticSearch">
-          <input
-            v-model="semanticQuery"
-            type="search"
-            aria-label="语义检索自然语言问题"
-            placeholder="输入研究问题或概念短语，系统实时向量化并在 HNSW 索引中召回 Top-K 相似论文"
-          />
-          <select v-model.number="semanticLimit" aria-label="返回条数" style="width: auto">
-            <option :value="10">Top 10</option>
-            <option :value="15">Top 15</option>
-            <option :value="30">Top 30</option>
-          </select>
-          <button class="cn-btn-primary" type="submit" :disabled="semanticLoading">
-            {{ semanticLoading ? '向量召回中…' : '语义检索' }}
-          </button>
-        </form>
+        <SearchComposer
+          v-model="semanticQuery"
+          mode="indexed"
+          :modes="[]"
+          :allow-years="false"
+          :disabled="semanticLoading"
+          placeholder="输入研究问题或概念短语"
+          @submit="runSemanticSearch"
+        >
+          <template #controls>
+            <select v-model.number="semanticLimit" aria-label="返回条数">
+              <option :value="10">前 10 条</option>
+              <option :value="15">前 15 条</option>
+              <option :value="30">前 30 条</option>
+            </select>
+          </template>
+        </SearchComposer>
 
         <AsyncBlock
           :loading="semanticLoading"
@@ -648,7 +720,7 @@ watch(
                       rel="noopener noreferrer"
                       class="tiny"
                     >
-                      OpenAlex 原文页 ↗
+                      OpenAlex 原文页 <CnIcon name="external" :size="14" />
                     </a>
                   </div>
                 </div>
@@ -665,16 +737,16 @@ watch(
     </div>
 
     <!-- TAB 3: 500 万合作最短路径 -->
-    <div v-show="activeTab === 'path'" class="cn-panel">
+    <div v-else class="cn-panel">
       <div class="panel-head">
-        <h2>500 万图谱合作最短路径（Kùzu 原生 ALL SHORTEST）</h2>
-        <span class="tiny faint">1,079 万学者 / 2,290 万合著边 · 点击逐跳论文进入统一论文展示页</span>
+        <h2>论文合作最短路径</h2>
+        <span class="tiny faint">按合格共同论文建边</span>
       </div>
       <div class="panel-body">
         <form class="cn-path-form" @submit.prevent="runShortestPath">
           <div class="field">
             <label for="idx-path-from">起点学者 ID</label>
-            <input id="idx-path-from" v-model="pathFrom" type="text" class="mono" placeholder="OA:A5074510607" />
+            <input id="idx-path-from" v-model="pathFrom" data-search-input="primary" type="text" class="mono" placeholder="OA:A5074510607" />
           </div>
           <div class="field">
             <label for="idx-path-to">终点学者 ID</label>
@@ -709,7 +781,7 @@ watch(
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  OpenAlex 原文页 ↗
+                  OpenAlex 原文页 <CnIcon name="external" :size="14" />
                 </a>
               </div>
             </li>
@@ -720,3 +792,38 @@ watch(
     </div>
   </div>
 </template>
+
+<style scoped>
+.cn-indexed-summary {
+  margin: 0 0 14px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 12px;
+  background: var(--cn-surface);
+}
+
+.cn-indexed-summary > summary {
+  padding: 10px 14px;
+  color: var(--cn-ink-muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.cn-indexed-summary-inner {
+  padding: 0 14px 14px;
+}
+
+.cn-indexed-summary-inner .cn-workspace-meta {
+  justify-content: flex-start;
+  margin: 4px 0 12px;
+}
+
+.cn-indexed-summary-inner .cn-kpi-strip {
+  margin-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .cn-indexed-summary-inner .cn-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

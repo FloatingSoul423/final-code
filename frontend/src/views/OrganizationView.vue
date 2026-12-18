@@ -13,11 +13,12 @@
  *     3 条」这种自相矛盾；
  *  3. 下钻用「逐字相等」匹配而不是模糊匹配——模糊匹配会让点进 A 机构看到 B 机构的成果。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { queryApi } from '@/api'
 import { useScopeStore } from '@/stores/scope'
 import { useAsync } from '@/composables/useAsync'
+import CnIcon from '@/components/CnIcon.vue'
 import AsyncBlock from '@/components/AsyncBlock.vue'
 
 const scope = useScopeStore()
@@ -132,33 +133,33 @@ function typeLabel(raw: string | null | undefined) {
 }
 
 onMounted(() => list.run())
+watch(() => scope.nature, () => {
+  page.value = 1
+  detailPage.value = 1
+  void list.run()
+  if (selected.value) void detail.run()
+})
 </script>
 
 <template>
   <div>
-    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap">
-      <h1>机构</h1>
-      <button class="btn small" @click="list.run()">刷新</button>
-    </div>
-
-    <div class="notice info">
-      按来源给出的机构<strong>原值</strong>分组：同一机构的不同写法（含院系、含城市）会各自成条，这里不做
-      启发式合并。计数与总览排行榜同一口径——同一成果在同一机构下只计一次，跨机构各计一次。
-      <span v-if="scopeNote"> {{ scopeNote }}</span>
-    </div>
+    <header class="cn-public-head">
+      <h1>机构成果</h1>
+      <p>按成果发生时的来源机构名称查看公开成果与关联学者。</p>
+    </header>
 
     <div class="panel">
       <div class="panel-body">
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-          <input
-            v-model="keyword"
-            placeholder="按机构名搜索（大小写不敏感，支持片段）"
-            style="min-width: 260px"
-            @keyup.enter="search"
-          />
-          <button class="btn small primary" @click="search">搜索</button>
-          <span class="tiny faint">共 {{ total }} 个机构</span>
-        </div>
+        <form class="cn-org-actions" @submit.prevent="search">
+          <input v-model="keyword" type="search" aria-label="机构名称" placeholder="搜索机构名" />
+          <button class="cn-btn-primary" type="submit"><CnIcon name="search" :size="15" />搜索</button>
+          <button class="cn-btn-outline" type="button" @click="list.run()">刷新</button>
+          <span class="tiny dim">共 {{ total.toLocaleString() }} 个机构</span>
+        </form>
+        <p class="tiny dim cn-org-note">
+          机构名称沿用来源写法。同一成果在同一机构计一次，跨机构分别计数。
+          <span v-if="scopeNote">{{ scopeNote }}</span>
+        </p>
       </div>
     </div>
 
@@ -171,29 +172,31 @@ onMounted(() => list.run())
           :empty="items.length === 0"
           empty-text="没有匹配的机构。换一个搜索词，或确认当前数据口径下是否有机构归属。"
         >
-          <table class="data">
+          <div class="scroll-x">
+          <table class="cn-data-table cn-org-table">
             <thead>
               <tr>
                 <th>机构</th>
-                <th style="width: 110px">成果数</th>
-                <th style="width: 110px">学者数</th>
-                <th style="width: 90px">操作</th>
+                <th class="num">成果数</th>
+                <th class="num">学者数</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row in items" :key="row.organization">
                 <td class="tiny">{{ row.organization }}</td>
-                <td>{{ row.achievementCount }}</td>
-                <td>{{ row.scholarCount }}</td>
+                <td class="num">{{ row.achievementCount.toLocaleString() }}</td>
+                <td class="num">{{ row.scholarCount.toLocaleString() }}</td>
                 <td>
                   <button class="btn small" @click="open(row.organization)">看成果</button>
                 </td>
               </tr>
             </tbody>
           </table>
+          </div>
           <div
             v-if="totalPages > 1"
-            style="display: flex; gap: 8px; align-items: center; justify-content: center; margin-top: 12px"
+            class="cn-org-pager"
           >
             <button class="btn small" :disabled="page <= 1" @click="go(page - 1)">上一页</button>
             <span class="tiny faint">第 {{ page }} / {{ totalPages }} 页</span>
@@ -205,11 +208,11 @@ onMounted(() => list.run())
 
     <div v-if="selected" class="panel">
       <div class="panel-body">
-        <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap">
-          <h2 style="margin: 0; font-size: 16px">机构成果：{{ selected }}</h2>
+        <div class="cn-org-actions">
+          <h2 class="cn-org-selection">{{ selected }}</h2>
           <button class="btn small" @click="close">收起</button>
         </div>
-        <div class="tiny faint" style="margin-top: 6px">
+        <div class="tiny dim cn-org-note">
           共 {{ detailTotal }} 条。按年份与引用量排序；这里只列成果本身，学者归属请看学者页。
         </div>
       </div>
@@ -221,13 +224,14 @@ onMounted(() => list.run())
           :empty="detailItems.length === 0"
           empty-text="该机构当前口径下没有公开成果。"
         >
-          <table class="data">
+          <div class="scroll-x">
+          <table class="cn-data-table cn-org-table">
             <thead>
               <tr>
                 <th>成果</th>
-                <th style="width: 80px">类型</th>
-                <th style="width: 80px">年份</th>
-                <th style="width: 90px">引用</th>
+                <th>类型</th>
+                <th class="num">年份</th>
+                <th class="num">引用</th>
               </tr>
             </thead>
             <tbody>
@@ -239,14 +243,15 @@ onMounted(() => list.run())
                   <div class="tiny faint">{{ row.venue ?? '来源未给出' }}</div>
                 </td>
                 <td class="tiny">{{ typeLabel(row.type) }}</td>
-                <td class="tiny">{{ row.publicationYear ?? '年份未知' }}</td>
-                <td class="tiny">{{ row.citationCount ?? '未采集' }}</td>
+                <td class="tiny num">{{ row.publicationYear ?? '年份未知' }}</td>
+                <td class="tiny num">{{ row.citationCount ?? '未采集' }}</td>
               </tr>
             </tbody>
           </table>
+          </div>
           <div
             v-if="detailTotalPages > 1"
-            style="display: flex; gap: 8px; align-items: center; justify-content: center; margin-top: 12px"
+            class="cn-org-pager"
           >
             <button class="btn small" :disabled="detailPage <= 1" @click="goDetail(detailPage - 1)">
               上一页
@@ -265,3 +270,41 @@ onMounted(() => list.run())
     </div>
   </div>
 </template>
+
+<style scoped>
+.cn-org-actions,
+.cn-org-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cn-org-actions input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.cn-org-note {
+  margin: 10px 0 0;
+}
+
+.cn-org-table {
+  min-width: 420px;
+}
+
+.cn-org-table th:first-child,
+.cn-org-table td:first-child {
+  overflow-wrap: anywhere;
+}
+
+.cn-org-pager {
+  justify-content: center;
+  padding: 12px;
+}
+
+.cn-org-selection {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+</style>

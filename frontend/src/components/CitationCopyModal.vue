@@ -4,7 +4,8 @@
  *
  * 严格支持键盘焦点管理：打开时聚焦复制/格式切换区，`Esc` 或点击遮罩关闭弹窗。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import CnIcon from './CnIcon.vue'
 
 export interface CitationSourcePaper {
   id: string
@@ -20,7 +21,7 @@ type FormatKey = 'bibtex' | 'ris' | 'gb_t_7714' | 'apa'
 
 const props = defineProps<{
   open: boolean
-  paper: CitationSourcePaper | null
+  paper?: CitationSourcePaper | null
 }>()
 
 const emit = defineEmits<{
@@ -36,7 +37,11 @@ const FORMATS: { key: FormatKey; label: string }[] = [
 
 const activeFormat = ref<FormatKey>('bibtex')
 const copied = ref(false)
+const copyError = ref(false)
+const dialog = ref<HTMLDialogElement | null>(null)
 const closeBtn = ref<HTMLButtonElement | null>(null)
+const titleId = `cn-cite-modal-${useId()}`
+let opener: HTMLElement | null = null
 
 function sanitizeKey(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'cognitanexus_ref'
@@ -93,6 +98,7 @@ const citationText = computed(() => {
 
 async function copyCitation() {
   if (!citationText.value) return
+  copyError.value = false
   try {
     await navigator.clipboard.writeText(citationText.value)
     copied.value = true
@@ -101,14 +107,7 @@ async function copyCitation() {
     }, 2000)
   } catch {
     copied.value = false
-  }
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (props.open && event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    emit('close')
+    copyError.value = true
   }
 }
 
@@ -116,31 +115,36 @@ watch(
   () => props.open,
   async (isOpen) => {
     copied.value = false
+    copyError.value = false
     if (isOpen) {
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
       await nextTick()
+      if (!props.open || !dialog.value) return
+      dialog.value.showModal()
       closeBtn.value?.focus()
+    } else {
+      dialog.value?.close()
+      opener?.focus()
+      opener = null
     }
   },
+  { immediate: true },
 )
-
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="open && paper"
-      class="cn-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cn-cite-modal-title"
+    <dialog
+      ref="dialog"
+      class="cn-citation-dialog"
+      :aria-labelledby="titleId"
       data-testid="citation-modal"
       @click.self="emit('close')"
+      @cancel.prevent="emit('close')"
     >
       <div class="cn-modal">
         <div class="cn-modal-head">
-          <h2 id="cn-cite-modal-title">引用格式导出</h2>
+          <h2 :id="titleId">导出引用</h2>
           <button
             ref="closeBtn"
             type="button"
@@ -148,11 +152,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             aria-label="关闭引用弹窗"
             @click="emit('close')"
           >
-            关闭 (Esc)
+            <CnIcon name="close" :size="16" />
           </button>
         </div>
 
-        <div class="cn-modal-body">
+        <div v-if="$slots.default" class="cn-modal-body">
+          <slot v-if="open" />
+        </div>
+        <div v-else-if="paper" class="cn-modal-body">
           <div class="cn-cite-tabs" role="tablist" aria-label="引用格式">
             <button
               v-for="fmt in FORMATS"
@@ -170,22 +177,47 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           <pre class="pre cn-cite-pre" data-testid="citation-preview">{{ citationText }}</pre>
 
           <div class="notice info tiny" style="margin: 10px 0 0">
-            注：Kùzu 500 万只读索引为压缩列式快照，作者字段保存规范学者 ID；若需完整期刊卷期与权威 DOI，请核对原文链接。
+            引用基于索引元数据。请到来源页核对作者姓名、期刊卷期及 DOI。
           </div>
+          <p v-if="copyError" class="tiny warn-text" role="status">剪贴板不可用，请选中预览文本手动复制。</p>
         </div>
 
-        <div class="cn-modal-foot">
+        <div v-if="paper && !$slots.default" class="cn-modal-foot">
           <button
             type="button"
             class="cn-btn-primary small"
             data-testid="citation-copy-btn"
             @click="copyCitation"
           >
-            {{ copied ? '已复制到剪贴板 ✓' : `一键复制 ${FORMATS.find((f) => f.key === activeFormat)?.label}` }}
+            <CnIcon v-if="copied" name="check" :size="14" />
+            {{ copied ? '已复制到剪贴板' : `复制 ${FORMATS.find((f) => f.key === activeFormat)?.label}` }}
           </button>
           <button type="button" class="cn-btn-outline small" @click="emit('close')">完成</button>
         </div>
       </div>
-    </div>
+    </dialog>
   </Teleport>
 </template>
+
+<style scoped>
+.cn-citation-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: 88dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  color: var(--cn-ink);
+  background: var(--cn-surface);
+}
+
+.cn-citation-dialog::backdrop {
+  background: rgb(11 40 51 / 36%);
+}
+
+.cn-citation-dialog .cn-modal {
+  width: 100%;
+  max-height: none;
+  border: 0;
+  box-shadow: none;
+}
+</style>
